@@ -18,11 +18,12 @@ Project configuration lives in `.claude/` (committed). What it does for you:
     `git grep`, which skip gitignored files); a call the guard cannot parse
     is denied;
     editing `kernel/patches/*.patch` by hand asks first;
-  - when you finish a turn with code changes, `just check` runs (not while
-    background agents of the session are still working: it waits for the
-    turn in which the last one reports back); if it fails, you get the output
-    and must fix it before stopping. There is no `check-affected` lane: the
-    components name each other, so a change reaches the whole repo.
+  - when you finish a turn with code changes, `just check` runs (not while background
+    agents of the session are still working: it waits for the turn in which the last one
+    reports back); if it fails — it runs in the background, so the reply is not held —
+    you are woken with the output in a turn of your own to fix it. There is no
+    `check-affected` lane: the components name each other, so a change reaches the whole
+    repo.
 - **fastboot**: `fastboot flash boot|userdata` and friends are allowed without
   asking; writing the `bootloader` or `xloader` partition — by fastboot, or
   `dd` on the unit — is denied by the guard hook, whatever the allow rules say.
