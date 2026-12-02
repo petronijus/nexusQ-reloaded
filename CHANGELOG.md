@@ -6,6 +6,66 @@ All notable changes to Nexus Q Reloaded. Format follows
 
 ## [Unreleased]
 
+### Fixed — a System update would have rebooted the Q into a boot without udev (device **r136**, `nexusq-control` **r76**)
+
+On 2026-12-02 postmarketOS edge moved systemd to 263_rc1. Upgrading
+`systemd-udevd` 262 → 263 on a unit whose `/bin` links to `usr/bin` deletes
+`/usr/bin/udevadm`: 262 listed the file twice, as `bin/udevadm` and as
+`usr/bin/udevadm`; 263 drops the `bin/` entry, and apk's removal of that
+obsolete path follows the link and unlinks the file the new package has just
+installed. `systemd-udevd` is a link to `udevadm`, so the next boot has no udev
+(no modules, no firmware, no network). apk reports the transaction as
+committed; only the mkinitfs trigger fails, which the runner tolerates. After a
+systemd upgrade the runner reboots by itself, so a unit would have been gone
+before anyone saw it. Reproduced in an armv7 chroot of the v2.1.1 image with
+the exact System update sequence (`nq-captures/2026-12-02-split-layout-ota-test/`,
+`nq-captures/2026-12-02-udevadm-restore-test/`). The base packages come from
+edge directly, so this did not depend on our OTA repo or on a release.
+
+- **device r136:** a new tool, `/usr/libexec/nexusq/nq-apk-restore`, run by the
+  device trigger at the end of every transaction that touches `/usr/bin`,
+  `/usr/sbin`, `/bin`, `/sbin`, `/lib`, `/usr/lib` or `/usr/lib/systemd`. It
+  finds files the apk database lists under the merged directories but the
+  disk lacks, and restores them from the package the transaction installed,
+  still in the job's cache.
+  - **Which version:** the one whose other files on disk all match their
+    checksums, because apk has not rewritten its database when triggers run.
+    If two cached versions disagree on the file, it restores nothing rather
+    than guess.
+  - **How a file goes back:** only when its content matches the package's
+    checksum. Never over an existing path, and never through an alias link
+    such as `/bin -> usr/bin`. Owner and group are set by name, as apk does.
+    Binary xattrs come back byte for byte. The rename is fsynced.
+  - **Confirmed in the chroot:** the trigger that runs is that of the device
+    package upgraded in the same transaction (r0 → r1 alongside systemd 263).
+    `udevadm` 263 came back, and nothing was missing after the transaction.
+  - python3 is now a direct dependency of the device package.
+- **nexusq-control r76** (r75 was built once from an earlier draft and never
+  published). The runner checks for missing files before the job, so it knows
+  what was already missing, and again after the install. A file this job
+  removed, or one an earlier job left missing (`ota-missing.json`), is first
+  restored from the job's cache, then `apk fix`ed. That `apk fix` uses the
+  runner's own apk path, which never kills apk on a timeout. If the file is
+  still missing, the job fails instead of rebooting, and the Q stays up on
+  what it runs. The rest:
+  - A retry with nothing to install still fails while such a file is
+    missing.
+  - A gap that was there before and is not ours is logged, not a reason to
+    fail every job from now on.
+  - The check's verdict "missing" is exit 3. A check that crashes (exit 1),
+    times out or cannot start fails the job without a reboot; it is never
+    read as "nothing missing".
+  - This only takes effect from the job after r76 is installed. For the jump
+    to systemd 263 itself, the device trigger is what saves the unit.
+- The check scans only the merged directories (`bin`, `sbin`, `lib`,
+  `usr/bin`, `usr/sbin`, `usr/lib`): 5.5 s at `nice 19` on the Prague Q,
+  against 23 s for the whole database, four fifths of which is `usr/share`.
+
+Not fixed by this: a unit that takes systemd 263 by a hand-run `apk upgrade`
+without a package cache. The trigger has no copy to restore from, and says so.
+Run `nq-apk-restore --check` after it, and `apk fix systemd-udevd` before
+rebooting. The upstream packaging bug is not reported yet.
+
 ### Added — set the Q up from its own screen and keyboard (`nexusq-setup` **r3**, `nexusq-control` **r74**, `nexusq-setupd` **r9**, device **r135**)
 
 GitHub issue #10: until now a Q without the companion app could only be
