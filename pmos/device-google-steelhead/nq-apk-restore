@@ -1,0 +1,300 @@
+#!/usr/bin/python3 -I
+"""Put back files an apk transaction deleted while its database still lists them.
+
+    nq-apk-restore            restore what is missing, from the package cache
+    nq-apk-restore --trigger  the same inside an apk transaction (quiet; see main)
+    nq-apk-restore --check    only list it: "<package>\\t<path>" per line, exit 3 if any
+
+Why (2026-12-02, docs/2026-12-02-udevadm-lost-in-the-bin-merge.md): on a unit
+whose /bin is a symlink to usr/bin, the upgrade of systemd-udevd 262 -> 263
+deletes /usr/bin/udevadm. 262 listed the file twice, as bin/udevadm and as
+usr/bin/udevadm; 263 drops the bin/ entry, and apk's removal of that obsolete
+path follows the symlink and unlinks the file the new package has just
+installed. systemd-udevd is a link to udevadm, so the next boot has no udev:
+no modules, no firmware, no network. The System update reboots by itself
+after a systemd upgrade, so the unit would be gone before anyone noticed.
+
+The trigger of device-google-steelhead runs this at the end of every apk
+transaction that touches the merged directories. apk still holds its database
+lock there, so `apk fix` cannot run; but every package the transaction
+installed is in the cache it installed from (the System update's
+/var/cache/nexusq-ota, or apk's own cache), so the file comes from that
+package. Which version of the package: the one whose files are on disk now,
+so the answer does not depend on whether apk has rewritten its database yet.
+A file goes in place only when its content matches the checksum the package
+carries for it, and never over anything that exists. What cannot be restored
+is printed, loudly, for `apk fix`.
+
+Exit status: 0 nothing missing (or all restored); 3 something is missing;
+2 usage; anything else (1 is a Python crash) is no verdict, and the OTA runner
+treats it as one: no reboot. `--trigger` always exits 0, since a failing
+trigger only flags the package.
+"""
+
+import hashlib
+import os
+import sys
+import tarfile
+
+ROOT = os.environ.get("NQ_ROOT", "/")
+CACHES = os.environ.get("NQ_APK_CACHES", "/var/cache/nexusq-ota:/etc/apk/cache:/var/cache/apk").split(":")
+DB = "lib/apk/db/installed"
+EXIT_MISSING = 3  # not 1: a Python crash exits 1, and must never read as a verdict
+# Where a file can be deleted through a link: the merged-/usr aliases (/bin,
+# /sbin, /lib -> usr/..., /usr/sbin -> bin) and their targets. Nothing else is
+# scanned -- usr/share alone is four fifths of the database, and lstat-ing all
+# of it took 23 s on the Prague Q; these take a fraction.
+MERGED = ("bin/", "sbin/", "lib/", "usr/bin/", "usr/sbin/", "usr/lib/")
+
+
+def log(*a):
+    print("nq-apk-restore:", *a, file=sys.stderr)
+
+
+def missing_files(root=None):
+    """(package, path) for every file under MERGED the database lists that is
+    not on disk.
+    A dangling symlink counts as present: it is what the package shipped."""
+    root = ROOT if root is None else root
+    out = []
+    pkg = d = None
+    with open(os.path.join(root, DB), encoding="utf-8", errors="replace") as f:
+        for line in f:
+            line = line.rstrip("\n")
+            if line.startswith("P:"):
+                pkg, d = line[2:], None
+            elif line.startswith("F:"):
+                d = line[2:]
+                if not (d + "/").startswith(MERGED):
+                    d = None
+            elif line.startswith("R:") and d is not None:
+                p = d + "/" + line[2:]
+                if not os.path.lexists(os.path.join(root, p)):
+                    out.append((pkg, p))
+    return out
+
+
+def _member_sha1(t, m):
+    """The checksum apk stores in the package for this member (hex), or None."""
+    return m.pax_headers.get("APK-TOOLS.checksum.SHA1")
+
+
+def _content_sha1(t, m):
+    if m.issym():
+        return hashlib.sha1(m.linkname.encode()).hexdigest()
+    f = t.extractfile(m)
+    h = hashlib.sha1()
+    for chunk in iter(lambda: f.read(1 << 16), b""):
+        h.update(chunk)
+    return h.hexdigest()
+
+
+def _file_sha1(path):
+    if os.path.islink(path):
+        return hashlib.sha1(os.readlink(path).encode()).hexdigest()
+    h = hashlib.sha1()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 16), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _candidates(pkg):
+    """Cache files of this package, any version: `<name>-<version>.<hash8>.apk`.
+    A name that is a prefix of another (`systemd` / `systemd-udevd`) is told
+    apart by the version, which starts with a digit."""
+    found = []
+    for c in CACHES:
+        c = os.path.join(ROOT, c.lstrip("/"))
+        try:
+            names = os.listdir(c)
+        except OSError:
+            continue
+        for n in names:
+            if n.endswith(".apk") and n.startswith(pkg + "-") and n[len(pkg) + 1 : len(pkg) + 2].isdigit():
+                found.append(os.path.join(c, n))
+    return sorted(set(found))
+
+
+def _on_disk(t, members, wanted):
+    """Is this package the version on disk: every other regular file or link
+    of it that exists matches, and at least one was compared."""
+    compared = 0
+    for m in members:
+        if m.name in wanted or not (m.isfile() or m.issym()) or m.name.startswith("."):
+            continue
+        p = os.path.join(ROOT, m.name)
+        if not os.path.lexists(p):
+            continue
+        want = _member_sha1(t, m)
+        if want is None or _file_sha1(p) != want:
+            return False
+        compared += 1
+    return compared > 0
+
+
+def _real_dir(rel):
+    """Is ROOT/rel a directory reached without passing through a symlink?"""
+    cur = ROOT
+    for part in rel.split("/"):
+        cur = os.path.join(cur, part)
+        if os.path.islink(cur) or not os.path.isdir(cur):
+            return False
+    return True
+
+
+def _ids(m):
+    """uid, gid for a member as apk would set them: by name in this root's
+    passwd/group (the builder's numbers can differ, e.g. messagebus), else the
+    numbers in the package."""
+
+    def lookup(path, name, fallback):
+        try:
+            with open(os.path.join(ROOT, path), encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    parts = line.split(":")
+                    if len(parts) > 2 and parts[0] == name and parts[2].isdigit():
+                        return int(parts[2])
+        except OSError:
+            pass
+        return fallback
+
+    uid = lookup("etc/passwd", m.uname, m.uid) if m.uname else m.uid
+    gid = lookup("etc/group", m.gname, m.gid) if m.gname else m.gid
+    return uid, gid
+
+
+def _place(t, m, dest):
+    """Write one member to dest, atomically and durably, never over an existing
+    path. A partial temporary file is never left behind."""
+    d = os.path.dirname(dest)
+    tmp = os.path.join(d, f".nq-apk-restore.{os.getpid()}.{os.path.basename(dest)}")
+    try:
+        if m.issym():
+            os.symlink(m.linkname, tmp)
+        else:
+            src = t.extractfile(m)
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as f:
+                for chunk in iter(lambda: src.read(1 << 16), b""):
+                    f.write(chunk)
+                f.flush()
+                os.fsync(f.fileno())
+            os.chown(tmp, *_ids(m))
+            os.chmod(tmp, m.mode & 0o7777)
+            for k, v in m.pax_headers.items():
+                if k.startswith("SCHILY.xattr."):
+                    # tarfile decodes PAX values as UTF-8 with surrogateescape:
+                    # this gives back the exact bytes (security.capability).
+                    os.setxattr(tmp, k[len("SCHILY.xattr.") :], v.encode("utf-8", "surrogateescape"))
+        if os.path.lexists(dest):
+            return False
+        os.rename(tmp, dest)
+        # The rename must survive a power cut before the reboot that follows.
+        dfd = os.open(d, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+        return True
+    finally:
+        if os.path.lexists(tmp):
+            os.unlink(tmp)
+
+
+def _sources(pkg, paths):
+    """{path: [(apk, sha1)]} from the cached packages of pkg that are the
+    version on disk and carry the path with content matching its checksum."""
+    found = {}
+    for apk in _candidates(pkg):
+        try:
+            with tarfile.open(apk, "r:gz", ignore_zeros=True) as t:
+                members = t.getmembers()
+                by_name = {m.name: m for m in members}
+                want = {p for p in paths if p in by_name}
+                if not want or not _on_disk(t, members, want):
+                    continue
+                for p in sorted(want):
+                    m = by_name[p]
+                    sha = _member_sha1(t, m)
+                    if sha is None or _content_sha1(t, m) != sha:
+                        log(f"{p}: the copy in {os.path.basename(apk)} does not match its checksum; not used")
+                        continue
+                    found.setdefault(p, []).append((apk, sha))
+        except (OSError, tarfile.TarError, EOFError) as e:
+            log(f"{apk}: not readable: {e}")
+    return found
+
+
+def restore(missing):
+    """Restore what it can; return the (package, path) still missing.
+
+    Only from a package that is the version on disk, and only when every such
+    cached package agrees on the content: two candidates that disagree (an old
+    and a new version that happen to share all other files) mean the version
+    cannot be told, and a guess could bring back a file an upgrade removed."""
+    left = []
+    by_pkg = {}
+    for pkg, path in missing:
+        by_pkg.setdefault(pkg, []).append(path)
+    for pkg, paths in by_pkg.items():
+        found = _sources(pkg, paths)
+        for p in paths:
+            srcs = found.get(p, [])
+            if len({sha for _, sha in srcs}) != 1:
+                if srcs:
+                    log(f"/{p}: cached versions of {pkg} disagree on it; not restored")
+                left.append((pkg, p))
+                continue
+            apk = srcs[0][0]
+            dest = os.path.join(ROOT, p)
+            # Only real paths: an entry under an alias (bin/ -> usr/bin) is
+            # the same file as its real path, and a stale alias symlink placed
+            # through the link would block the real file.
+            if not _real_dir(os.path.dirname(p)):
+                left.append((pkg, p))
+                continue
+            try:
+                with tarfile.open(apk, "r:gz", ignore_zeros=True) as t:
+                    if _place(t, t.getmember(p), dest):
+                        log(f"restored /{p} ({pkg}, from {apk})")
+            except Exception as e:  # noqa: BLE001 - one file never stops the others
+                log(f"/{p}: not restored from {apk}: {e!r}")
+                left.append((pkg, p))
+    return left
+
+
+def main(argv):
+    if argv not in ([], ["--check"], ["--trigger"]):
+        print(__doc__, file=sys.stderr)
+        return 2
+    try:
+        missing = missing_files()
+    except OSError as e:
+        log(f"cannot read the apk database: {e}")
+        return 1
+    if argv == ["--check"]:
+        for pkg, p in missing:
+            print(f"{pkg}\t{p}")
+        return EXIT_MISSING if missing else 0
+    if not missing:
+        return 0
+    left = restore(missing)
+    if argv == ["--trigger"]:
+        # Inside the transaction apk has not rewritten its database yet: it
+        # still lists the files of the versions this transaction replaced, so
+        # most of what is "missing" here is what the upgrade removed on purpose.
+        # Only a restore is reported; the verdict is `--check` after apk exits.
+        if left:
+            log(
+                f"{len(left)} file(s) the old database lists are not on disk (most are files this upgrade removed); "
+                "after apk exits, `nq-apk-restore --check` lists any that are really missing, for `apk fix`"
+            )
+        return 0
+    for pkg, p in left:
+        log(f"WARNING /{p} of {pkg} is missing and was not restored: run `apk fix {pkg}` before rebooting")
+    return EXIT_MISSING if left else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

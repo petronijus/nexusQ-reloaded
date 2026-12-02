@@ -45,4 +45,16 @@ for dir in "$@"; do
 	grep -q '^Hidden=true' "$oa" || printf '\nHidden=true\n' >> "$oa"
 done
 
+# Put back files this transaction deleted that the apk database still lists
+# (r136). The upgrade of systemd-udevd 262 -> 263 deletes /usr/bin/udevadm on a
+# unit whose /bin is a link to usr/bin: apk removes 262's obsolete bin/udevadm
+# entry through the link. Without udevadm the next boot has no udev and no
+# network, and the System update reboots by itself after a systemd upgrade.
+# nq-apk-restore takes the file from the package this transaction installed
+# (still in its cache) and checks it against the package's checksum; it never
+# fails the trigger. docs/2026-12-02-udevadm-lost-in-the-bin-merge.md
+if [ -x /usr/libexec/nexusq/nq-apk-restore ]; then
+	/usr/libexec/nexusq/nq-apk-restore --trigger || true
+fi
+
 exit 0

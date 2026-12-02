@@ -3,7 +3,7 @@
 pkgname=device-google-steelhead
 pkgdesc="Google Nexus Q"
 pkgver=1.0
-pkgrel=135
+pkgrel=136
 url="https://postmarketos.org"
 license="MIT"
 arch="armv7"
@@ -75,6 +75,7 @@ depends="
 	gdb
 	perf
 	python3-dbg
+	python3
 	i2c-tools
 	e2fsprogs
 	gptfdisk
@@ -87,7 +88,10 @@ makedepends="devicepkg-dev"
 install="$pkgname.post-install $pkgname.pre-upgrade $pkgname.post-upgrade"
 # apk trigger: patch pulseaudio's tas5713 mixer path AFTER pulseaudio is unpacked
 # (.post-install runs too early — it fires before late-unpacked deps' files exist).
-triggers="$pkgname.trigger=/usr/share/pulseaudio/alsa-mixer/paths:/etc/pulse:/etc/xdg/lxqt-tablet/autostart"
+# r136: also on the directories a merged /usr aliases, where an upgrade can
+# delete a file through /bin -> usr/bin (nq-apk-restore puts it back; it is
+# Python, hence python3 in depends).
+triggers="$pkgname.trigger=/usr/share/pulseaudio/alsa-mixer/paths:/etc/pulse:/etc/xdg/lxqt-tablet/autostart:/usr/bin:/usr/sbin:/bin:/sbin:/lib:/usr/lib:/usr/lib/systemd"
 subpackages="$pkgname-nonfree-firmware:nonfree_firmware"
 source="
 	deviceinfo
@@ -117,6 +121,7 @@ source="
 	nq-hdmi
 	nq-cec
 	nq-hdmi-hold.service
+	nq-apk-restore
 	labwc-rc.xml
 	nq-vol
 	nexusq-nfc-send
@@ -237,6 +242,10 @@ package() {
 		"$pkgdir"/usr/share/wayland-sessions/lxqt-wayland-nexusq.desktop
 	install -Dm755 "$srcdir"/nexusq-desktop-session \
 		"$pkgdir"/usr/libexec/nexusq-desktop-session
+	# r136: run by the apk trigger; restores files a transaction deleted
+	# through the merged-/usr links (systemd-udevd 263 and /usr/bin/udevadm).
+	install -Dm755 "$srcdir"/nq-apk-restore \
+		"$pkgdir"/usr/libexec/nexusq/nq-apk-restore
 	install -Dm644 "$srcdir"/tinydm-nexusq-sgx.conf \
 		"$pkgdir"/usr/lib/systemd/system/tinydm.service.d/50-nexusq-sgx.conf
 
@@ -850,6 +859,7 @@ SKIP  91-pulseaudio-hdmi-ignore.rules
 SKIP  nq-hdmi
 SKIP  nq-cec
 SKIP  nq-hdmi-hold.service
+SKIP  nq-apk-restore
 SKIP  labwc-rc.xml
 SKIP  nq-vol
 SKIP  nexusq-nfc-send
