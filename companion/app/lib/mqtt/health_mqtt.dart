@@ -63,7 +63,13 @@ class HealthMqtt extends ChangeNotifier {
     _client = client;
 
     try {
-      final status = await client.connect(settings.username, settings.password);
+      // null, not "": an empty user name is still a user name to the broker.
+      final status = settings.isAnonymous
+          ? await client.connect()
+          : await client.connect(
+              settings.username,
+              settings.password.isEmpty ? null : settings.password,
+            );
       if (status?.state != MqttConnectionState.connected) {
         throw Exception(status?.returnCode?.name ?? 'connection failed');
       }
@@ -77,7 +83,9 @@ class HealthMqtt extends ChangeNotifier {
           e.toString().contains('not authorized') ||
               e.toString().contains('badUsernameOrPassword') ||
               e.toString().contains('notAuthorized')
-          ? 'Broker refused the username/password'
+          ? (settings.isAnonymous
+                ? 'Broker requires a username and password'
+                : 'Broker refused the username/password')
           : 'Cannot reach ${settings.host}:${settings.port}';
       notifyListeners();
       return;

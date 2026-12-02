@@ -685,8 +685,8 @@ class _HealthScreenState extends State<HealthScreen> {
             children: [
               _field(host, 'Broker host', hint: 'e.g. 192.168.20.102'),
               _field(port, 'Port', keyboard: TextInputType.number),
-              _field(user, 'Username'),
-              _field(pass, 'Password', obscure: true),
+              _field(user, 'Username', hint: 'Leave empty for anonymous'),
+              _field(pass, 'Password', obscure: true, hint: 'Optional'),
               _field(prefix, 'Topic prefix'),
             ],
           ),
@@ -716,7 +716,9 @@ class _HealthScreenState extends State<HealthScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('Host, username and password are required'),
+            content: Text(
+              'A broker host is required, and a password needs a username',
+            ),
           ),
         );
       }
@@ -740,8 +742,10 @@ class _HealthScreenState extends State<HealthScreen> {
       final st = await client.call('setMqttConfig', {
         'host': s.host,
         'port': s.port,
-        'username': s.username,
-        'password': s.password,
+        // Anonymous: no credentials at all (an older device build answers
+        // bad_request and the user is told to update it).
+        if (s.username.isNotEmpty) 'username': s.username,
+        if (s.password.isNotEmpty) 'password': s.password,
         'prefix': s.prefix,
       });
       msg = st['active'] == 'active'

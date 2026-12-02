@@ -49,8 +49,8 @@ Config (/etc/nexusq/mqtt.json, mode 0600):
     {
       "host": "192.168.20.102",        # required — broker
       "port": 1883,                    # optional
-      "username": "nexusq",            # required
-      "password": "...",               # required
+      "username": "nexusq",            # optional — absent = anonymous
+      "password": "...",               # optional — needs a username
       "interval_s": 30,                # optional, clamped 10..600
       "prefix": "nexusq",              # optional — state/availability topics
       "discovery_prefix": "homeassistant"  # optional — HA discovery root
@@ -153,9 +153,18 @@ def load_conf(path=None):
         "prefix": raw.get("prefix", "nexusq"),
         "discovery_prefix": raw.get("discovery_prefix", "homeassistant"),
     }
-    for key in ("host", "username", "password"):
-        if not conf[key] or not isinstance(conf[key], str):
-            raise ConfigError(f"{path}: '{key}' is required (non-empty string)")
+    if not conf["host"] or not isinstance(conf["host"], str):
+        raise ConfigError(f"{path}: 'host' is required (non-empty string)")
+    # Credentials are optional: a broker that allows anonymous clients takes a
+    # CONNECT without them (GitHub issue #7). Absent, null and "" all mean
+    # "none"; MQTT 3.1.1 forbids a password without a user name (§3.1.2.9).
+    for key in ("username", "password"):
+        if conf[key] in (None, ""):
+            conf[key] = None
+        elif not isinstance(conf[key], str):
+            raise ConfigError(f"{path}: '{key}' must be a string")
+    if conf["password"] is not None and conf["username"] is None:
+        raise ConfigError(f"{path}: 'password' needs a 'username'")
     if not isinstance(conf["port"], int) or not 0 < conf["port"] < 65536:
         raise ConfigError(f"{path}: 'port' must be 1..65535")
     try:
@@ -900,16 +909,17 @@ class MqttClient:
     def connect(self, timeout=10):
         self.sock = socket.create_connection((self.host, self.port), timeout)
         self.sock.settimeout(timeout)
-        flags = 0x02 | 0x04 | 0x20 | 0x80 | 0x40  # clean session, will(+retain,
-        # QoS 0), username, password
+        flags = 0x02 | 0x04 | 0x20  # clean session, will (+retain, QoS 0)
+        payload = _mqtt_str(self.client_id) + _mqtt_str(self.will_topic) + _mqtt_str(self.will_payload)
+        # Each credential only when there is one: an anonymous CONNECT carries
+        # neither flag nor field (a broker reads an empty user name as a user).
+        if self.username is not None:
+            flags |= 0x80
+            payload += _mqtt_str(self.username)
+            if self.password is not None:
+                flags |= 0x40
+                payload += _mqtt_str(self.password)
         var = _mqtt_str("MQTT") + bytes([4, flags]) + struct.pack("!H", self.KEEPALIVE_S)
-        payload = (
-            _mqtt_str(self.client_id)
-            + _mqtt_str(self.will_topic)
-            + _mqtt_str(self.will_payload)
-            + _mqtt_str(self.username)
-            + _mqtt_str(self.password)
-        )
         body = var + payload
         self._send(bytes([0x10]) + _remaining_len(len(body)) + body)
         ptype, body = self._read_packet()

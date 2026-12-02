@@ -204,6 +204,41 @@ class TestConnect(unittest.TestCase):
         finally:
             broker.close()
 
+    def _anonymous_connect(self, username=None, password=None):
+        broker = FakeBroker()
+        try:
+            cli = MOD.MqttClient(
+                "127.0.0.1",
+                broker.port,
+                client_id="nexusq_test",
+                username=username,
+                password=password,
+                will_topic="nexusq/status",
+                will_payload="offline",
+            )
+            cli.connect()
+            self.assertTrue(wait_for(lambda: broker.connect is not None))
+            cli.disconnect()
+            return broker.connect
+        finally:
+            broker.close()
+
+    def test_anonymous_connect_carries_no_credentials(self):
+        # issue #7: neither flag nor field -- an empty user name is a user
+        c = self._anonymous_connect()
+        self.assertFalse(c["flags"] & 0x80)
+        self.assertFalse(c["flags"] & 0x40)
+        self.assertNotIn("username", c)
+        self.assertNotIn("password", c)
+        self.assertEqual(c["will_payload"], "offline")
+
+    def test_username_without_password(self):
+        c = self._anonymous_connect(username="user")
+        self.assertTrue(c["flags"] & 0x80)
+        self.assertFalse(c["flags"] & 0x40)
+        self.assertEqual(c["username"], "user")
+        self.assertNotIn("password", c)
+
     def test_auth_refused(self):
         broker = FakeBroker(connack_rc=5)
         try:
@@ -279,11 +314,26 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(conf["prefix"], "nexusq")
         self.assertEqual(conf["discovery_prefix"], "homeassistant")
 
-    def test_missing_required(self):
-        for missing in ("host", "username", "password"):
-            obj = {"host": "h", "username": "u", "password": "p"}
-            del obj[missing]
-            with self.assertRaisesRegex(MOD.ConfigError, missing):
+    def test_missing_host(self):
+        with self.assertRaisesRegex(MOD.ConfigError, "host"):
+            MOD.load_conf(self._write({"username": "u", "password": "p"}))
+
+    def test_anonymous(self):
+        # issue #7: credentials are optional; absent, null and "" mean none
+        for obj in ({"host": "h"}, {"host": "h", "username": None, "password": ""}):
+            conf = MOD.load_conf(self._write(obj))
+            self.assertIsNone(conf["username"])
+            self.assertIsNone(conf["password"])
+        conf = MOD.load_conf(self._write({"host": "h", "username": "u"}))
+        self.assertEqual((conf["username"], conf["password"]), ("u", None))
+
+    def test_bad_credentials(self):
+        for obj, msg in (
+            ({"host": "h", "password": "p"}, "needs a 'username'"),
+            ({"host": "h", "username": 5}, "username"),
+            ({"host": "h", "username": "u", "password": ["p"]}, "password"),
+        ):
+            with self.assertRaisesRegex(MOD.ConfigError, msg):
                 MOD.load_conf(self._write(obj))
 
     def test_interval_clamped(self):

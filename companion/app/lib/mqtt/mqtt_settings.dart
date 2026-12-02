@@ -26,8 +26,14 @@ class MqttSettings {
   /// `<prefix>/status`. Matches the device's /etc/nexusq/mqtt.json "prefix".
   final String prefix;
 
+  /// Only the host is required: a broker that allows anonymous clients
+  /// needs no credentials (GitHub issue #7). A password without a user name
+  /// is not a valid MQTT 3.1.1 login, so that combination is incomplete.
   bool get isComplete =>
-      host.isNotEmpty && username.isNotEmpty && password.isNotEmpty;
+      host.isNotEmpty && (password.isEmpty || username.isNotEmpty);
+
+  /// No credentials at all: the CONNECT carries neither.
+  bool get isAnonymous => username.isEmpty;
 
   static const _store = FlutterSecureStorage();
   static const _kHost = 'mqtt.host';

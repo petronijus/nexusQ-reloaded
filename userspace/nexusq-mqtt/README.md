@@ -352,13 +352,13 @@ chmod 600 /etc/nexusq/mqtt.json
 systemctl restart nexusq-mqtt   # Condition* is only evaluated at start
 ```
 
-Only `host`, `username`, `password` are required; the rest defaults as shown.
-`interval_s` is clamped to 10–600. (In Petr's home the Q logs in with the
-household broker user — a dedicated device user was rejected + deleted
-2026-08-10.) An anonymous broker (`allow_anonymous true`, no `password_file`)
-still needs both credential fields filled — mosquitto accepts and ignores a
-username on such a listener, and the validator has no way to tell the two cases
-apart.
+Only `host` is required; the rest defaults as shown. `interval_s` is clamped
+to 10–600. (In Petr's home the Q logs in with the household broker user — a
+dedicated device user was rejected + deleted 2026-08-10.) For an anonymous
+broker (`allow_anonymous true`) leave `username` and `password` out (since r19,
+GitHub issue #7): the CONNECT then carries no credential flag at all. A
+`password` without a `username` is refused, as MQTT 3.1.1 refuses it. In the
+app, leave both fields of the dialog empty.
 
 ### Two Qs on one broker — fixed in r5, and what the warning here used to say
 
