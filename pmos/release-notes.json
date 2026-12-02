@@ -1,13 +1,29 @@
 {
   "schema": 1,
-  "version": "2.1.4",
-  "date": "2026-11-22",
-  "headline": "Wi-Fi that brings itself back",
+  "draft": true,
+  "version": "2.2.0",
+  "date": "2026-12-02",
+  "headline": "Set up the Q from its own screen, and a quieter first sound",
   "items": [
     {
+      "icon": "new",
+      "title": "Set up without the app",
+      "text": "With an HDMI screen and a USB keyboard, the Q walks you through Wi-Fi, name, lights, output, volume and MQTT. Or run nexusq-setup."
+    },
+    {
+      "icon": "sound",
+      "title": "A gentler first sound",
+      "text": "A freshly installed Q starts its speaker at 30 % instead of full volume, so the setup chime no longer startles."
+    },
+    {
+      "icon": "new",
+      "title": "MQTT without a login",
+      "text": "Home Assistant brokers that need no username or password now work: leave both empty."
+    },
+    {
       "icon": "wifi",
-      "title": "Wi-Fi recovers from a stuck chip",
-      "text": "If the Wi-Fi chip stops responding, the Q resets it and is back online in under a minute, and restarts itself if that is not enough."
+      "title": "Safer Wi-Fi changes",
+      "text": "Joining a new network keeps the old one until the new one works, so a mistyped password no longer leaves the Q offline."
     }
   ]
 }
