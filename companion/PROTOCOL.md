@@ -50,7 +50,7 @@ All messages are a single JSON object.
 { "id": 7, "ok": false, "error": { "code": "bad_params", "message": "volume out of range" } }
 ```
 Error codes: `bad_params`, `unknown_method`, `unavailable` (subsystem not ready, e.g. librespot
-down), `internal`.
+down), `internal`, `forbidden` (a §17 local-setup method asked by a client that is not on the Q).
 
 **Event** (device→client, no `id`):
 ```json
@@ -1167,13 +1167,23 @@ The **password is never returned** — by any verb, ever. `active` is the
 
 ### 13.2 `setMqttConfig`
 
-→ `{"host": str, "username": str, "password": str,
+→ `{"host": str, "username"?: str, "password"?: str,
     "port"?: int (1..65535, default 1883), "prefix"?: str (default "nexusq"),
     "interval_s"?: int (10..600, dropped when out of range)}`
 ← the same shape as `getMqttStatus` (password-less), after the restart.
 
-Errors: `bad_request` (missing/empty host, username or password; bad port
-type/range), `unavailable` (config not writable), `timeout` (restart hung).
+The credentials are optional (since `nexusq-control` r74 and `nexusq-mqtt` r19, GitHub issue #7): a broker
+that allows anonymous clients needs neither. An absent, `null` or empty
+`username`/`password` means none, and the device's CONNECT then carries no
+credential flag at all; `getMqttStatus` reports `"username": ""`. A password
+without a username is refused, as MQTT 3.1.1 refuses it. A call **without a
+`password` key** for the same username as stored **keeps the stored
+password**: it is never returned, so a client that only edits the host or the
+prefix cannot resend it. An explicit `"password": ""` or `null` clears it. An older device
+answers `bad_request` to a call without credentials.
+
+Errors: `bad_request` (missing/empty host; a password without a username; a
+non-string credential; bad port type/range), `unavailable` (config not writable), `timeout` (restart hung).
 The write is atomic (0600 tempfile + rename — never world-readable, even
 transiently); host/username are trimmed, the **password is taken verbatim**
 (trailing whitespace could be legitimate). The password is never logged.
@@ -1442,3 +1452,61 @@ a number), `internal` (the state file could not be written; nothing changed).
 
 Home Assistant sees the mode as the diagnostic binary sensor **Diagnostics
 mode** (nexusq-mqtt r8).
+
+## 17. Local setup — the wizard on the Q itself (nexusq-control r74+)
+
+`nexusq-setup` (GitHub issue #10) sets the Q up from its own HDMI screen and a
+keyboard (the console on tty1, or a GTK window on the HDMI desktop) or from any
+terminal. It runs as whoever sits at the keyboard, so it is a client of this
+bridge, like the app. These methods are its privileged half. They are served to
+**loopback clients only** (`127.0.0.0/8`, `::1`). Anyone else gets `forbidden`:
+a phone has the Bluetooth setup (§8) for this, and nothing on the LAN may
+change the Q's Wi-Fi.
+
+The Wi-Fi methods are `nexusq-setupd`'s own `SetupCore`, loaded from
+`/usr/bin/nexusq-setupd`. So they take the same parameters and return the
+same errors as their §8.3 namesakes: `wrong_password`, `not_found`,
+`timeout`, `bad_request`, `unavailable`. Everything else the wizard sets goes
+through the ordinary methods: `setName`, `setTheme`, `setOutput`,
+`setVolume`, `setMqttConfig`.
+
+| Method | params | result |
+|---|---|---|
+| `getSetupState` | — | `{ done, via, at, wifiProvisioned, network }` |
+| `scanNetworks` | — | `{ networks: [ {ssid, signal, security} ] }` (§8.3) |
+| `setWifi` | `{ ssid, psk?, security?, hidden? }` | §8.3; may take 90 s |
+| `getNetworkState` | — | `{ state: "idle"\|"associating"\|"online", ip?, ethernet: bool }` |
+| `finishSetup` | `{ via: "console"\|"desktop"\|"terminal" }` | `{ done: true, via, at }`; event `setupStateChanged` |
+
+**The setup-done marker** is `/etc/nexusq/setup.json`, a symlink into the
+persist store (device r135), so a flash keeps it. Its content is
+`{"done": true, "via": "app"|"console"|"desktop"|"terminal"|"migrated",
+"at": "<ISO 8601>"}`. A Q is **fresh** until a setup has finished anywhere:
+
+- `nexusq-setupd`'s `finishSetup` writes `via: "app"`.
+- This `finishSetup` writes the local paths.
+- `getSetupState` records a Q that the app set up before the marker existed
+  as `migrated`. Such a Q has a Wi-Fi profile, and the app's setup cannot
+  finish without one.
+
+A missing or unreadable marker reads as fresh. The worst that does is show the
+first-run wizard once more.
+
+Unlike §8.3, a local `finishSetup` does **not** need Wi-Fi: a Q set up on its
+console may live on Ethernet. The ring breathes green, then returns to the
+user's theme.
+
+A local setup that finishes while a Bluetooth setup window is open closes
+that window within 15 s. A "migrated" marker does not count: it can appear
+between the app's own `setWifi` and `finishSetup`.
+
+At boot, `nexusq-setup-needed` opens no window for a set-up Q that has a
+Wi-Fi profile **or an Ethernet cable with carrier**. Without the Ethernet
+rule, an Ethernet-only Q would stay discoverable and pairable for good. A
+set-up Q with neither still gets its window, because that is its only way back
+onto the network: the marker survives a flash, and `startSetupMode` needs the
+network.
+
+`setWifi` (both paths, setupd r9) joins under a staging profile and replaces
+the old one only once the new one is up, so a wrong password keeps the old
+network. A `startSetupMode` re-provision still works on a set-up Q.

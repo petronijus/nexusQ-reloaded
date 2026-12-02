@@ -277,6 +277,41 @@ class TestVolumeIsKept(_Boot):
         self.assertEqual((mixer.level, mixer.muted), (23, True))
         self.assertEqual((b.state["volume"], b.state["muted"]), (23, True))
 
+    def test_a_fresh_install_caps_the_speaker(self):
+        # issue #8: nothing saved, the fresh sink says PulseAudio's 100 %
+        b, mixer = self.bridge(level=100)
+        with mock.patch.object(VMOD, "BOOT_OUTPUT", "speaker"):
+            b._boot_output(attempts=1, pause_s=0)
+        cap = VMOD.FIRST_VOLUME["speaker"]
+        self.assertLess(cap, 50)
+        self.assertEqual(mixer.level, cap)
+        self.assertEqual(b.state["volume"], cap)
+        self.assertEqual(b.volumes.get("speaker"), (cap, False), "kept for the next flash")
+
+    def test_the_cap_never_unmutes(self):
+        # a muted sink keeps its mute through the cap, with no unmute write at all
+        b, mixer = self.bridge(level=100, muted=True)
+        b.mixer = mixer
+        b._first_volume("speaker", "sink")
+        self.assertEqual(mixer.level, VMOD.FIRST_VOLUME["speaker"])
+        self.assertTrue(mixer.muted)
+        self.assertEqual(mixer.unmutes, 0)
+
+    def test_a_fresh_install_never_raises_the_speaker(self):
+        b, mixer = self.bridge(level=12)
+        with mock.patch.object(VMOD, "BOOT_OUTPUT", "speaker"):
+            b._boot_output(attempts=1, pause_s=0)
+        self.assertNotIn("volume", [w[0] for w in mixer.writes])
+        self.assertEqual(mixer.level, 12)
+
+    def test_a_fresh_install_leaves_a_line_output_alone(self):
+        b, mixer = self.bridge(level=100, output="speaker")
+        VMOD._output_save("spdif")
+        with mock.patch.object(VMOD, "BOOT_OUTPUT", "speaker"):
+            b._boot_output(attempts=1, pause_s=0)
+        self.assertEqual(b.state["output"], "spdif")
+        self.assertEqual(mixer.level, 100)
+
     def test_a_normal_reboot_writes_nothing_to_the_sink(self):
         b, mixer = self.bridge(level=23)
         b.volumes.levels["speaker"] = (23, False)

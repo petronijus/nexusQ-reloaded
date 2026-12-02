@@ -79,15 +79,19 @@ class FakeMixer:
         self.pulse = pulse
         self.level, self.muted = level, muted
         self.writes = []
+        self.unmutes = 0
 
     def get(self, sink):
         if not self.pulse.up or not sink:
             return None, None
         return self.level, self.muted
 
-    def set_volume(self, sink, pct):
+    def set_volume(self, sink, pct, unmute=True):
         self.writes.append(("volume", pct))
-        self.level, self.muted = pct, False
+        self.level = pct
+        if unmute:  # pactl set-sink-mute 0, as the real Mixer does
+            self.unmutes += 1
+            self.muted = False
 
     def set_muted(self, sink, muted):
         self.writes.append(("muted", muted))
@@ -123,6 +127,7 @@ class Bridge:
     _reconcile_volume = MOD.Bridge._reconcile_volume
     _volume_cmd = MOD.Bridge._volume_cmd
     _restore_volume = MOD.Bridge._restore_volume
+    _first_volume = MOD.Bridge._first_volume
     _boot_available = MOD.Bridge._boot_available
 
     def _reconcile_source(self):

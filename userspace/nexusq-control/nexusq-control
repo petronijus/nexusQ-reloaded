@@ -33,6 +33,8 @@ Config via env:
                                                             # by nexusq-setupd's setName
 """
 
+import importlib.machinery
+import importlib.util
 import json
 import math
 import os
@@ -336,6 +338,14 @@ def _output_save(oid, path=None):
 # normal reboot the sink already agrees and nothing is written to it.
 VOLUME_CONF_PATH = os.environ.get("NEXUSQ_VOLUME_CONF", "/etc/nexusq/volume.json")
 VOLUME_SAVE_DELAY_S = 2.0
+# An output the store has never seen (a fresh install, not a flash of a unit
+# that already kept its level) starts at PulseAudio's default, which for the
+# speaker is 100 %: the first chime -- a phone connecting during setup -- then
+# came out of a 25 W amplifier far too loud (GitHub issue #8). Its first level
+# is capped here. Only ever LOWERED, never raised, and only for the speaker:
+# the optical and HDMI outputs feed a receiver that has its own volume, and
+# PulseAudio's percent is cubic, so 30 % there would be -31 dB of attenuation.
+FIRST_VOLUME = {"speaker": int(os.environ.get("NEXUSQ_FIRST_VOLUME", "30"))}
 
 
 class VolumeStore:
@@ -1404,13 +1414,17 @@ class Mixer:
             log("pactl get volume failed:", e)
             return None, None
 
-    def set_volume(self, sink, pct):
+    def set_volume(self, sink, pct, unmute=True):
+        """Set the level. A user setting a level means to hear it, so that
+        unmutes; `unmute=False` is for the Q adjusting a level on its own,
+        which must never un-mute the amplifier."""
         if not sink:
             return
         pct = max(0, min(100, int(pct)))
         try:
             _pactl("set-sink-volume", sink, f"{pct}%")
-            _pactl("set-sink-mute", sink, "0")  # setting a level implies unmute
+            if unmute:
+                _pactl("set-sink-mute", sink, "0")
         except Exception as e:  # noqa: BLE001
             log("pactl set volume failed:", e)
 
@@ -2571,7 +2585,7 @@ def get_mqtt_status(path=None):
             st["configured"] = True
             st["host"] = str(conf.get("host", ""))
             st["port"] = conf.get("port", 1883)
-            st["username"] = str(conf.get("username", ""))
+            st["username"] = str(conf.get("username") or "")
             st["prefix"] = str(conf.get("prefix", "nexusq"))
     except (OSError, ValueError):
         pass
@@ -2591,14 +2605,42 @@ def set_mqtt_config(p, path=None):
     password = p.get("password")
     if not isinstance(host, str) or not host.strip():
         raise Err("bad_request", "host required")
-    if not isinstance(username, str) or not username.strip():
-        raise Err("bad_request", "username required")
-    if not isinstance(password, str) or not password:
-        raise Err("bad_request", "password required")
+    # Credentials are optional (GitHub issue #7): a broker that allows
+    # anonymous clients needs neither. Absent, null and "" mean none; a
+    # password without a user name is refused, as MQTT 3.1.1 does.
+    if username is None or (isinstance(username, str) and not username.strip()):
+        username = None
+    elif not isinstance(username, str):
+        raise Err("bad_request", "username must be a string")
+    if password is None or password == "":
+        password = None
+    elif not isinstance(password, str):
+        raise Err("bad_request", "password must be a string")
+    if password is not None and username is None:
+        raise Err("bad_request", "password needs a username")
+    # No "password" key at all, for the same user: keep the stored one. The
+    # password is never handed back (getMqttStatus), so a client that edits
+    # the host or the prefix -- another phone, a reinstalled app, the local
+    # wizard -- cannot resend it; before credentials became optional such a
+    # save was refused, now it must not quietly log the Q out of the broker.
+    # An explicit "" or null clears it.
+    if "password" not in p and username is not None:
+        try:
+            with open(path) as f:
+                old = json.load(f)
+            if isinstance(old, dict) and old.get("username") == username.strip():
+                kept = old.get("password")
+                password = kept if isinstance(kept, str) and kept else None
+        except (OSError, ValueError):
+            pass
     port = p.get("port", 1883)
     if not isinstance(port, int) or not 0 < port < 65536:
         raise Err("bad_request", "port must be 1..65535")
-    conf = {"host": host.strip(), "port": port, "username": username.strip(), "password": password}
+    conf = {"host": host.strip(), "port": port}
+    if username is not None:
+        conf["username"] = username.strip()
+    if password is not None:
+        conf["password"] = password
     prefix = p.get("prefix")
     if isinstance(prefix, str) and prefix.strip():
         conf["prefix"] = prefix.strip()
@@ -2626,7 +2668,7 @@ def set_mqtt_config(p, path=None):
         except OSError:
             pass
         raise Err("unavailable", f"cannot write mqtt config: {e}") from e
-    log(f"mqtt config provisioned: {conf['host']}:{port} user={conf['username']}")
+    log(f"mqtt config provisioned: {conf['host']}:{port} user={conf.get('username') or '(anonymous)'}")
     try:
         subprocess.run(["systemctl", "restart", "nexusq-mqtt.service"], capture_output=True, text=True, timeout=20)
     except (OSError, subprocess.SubprocessError):
@@ -4631,6 +4673,154 @@ def start_setup_mode():
     return {"started": True}
 
 
+# --- Local setup: the wizard on the Q itself (PROTOCOL §17) ------------------
+# `nexusq-setup` -- the curses wizard on the HDMI console or in any terminal,
+# and its GTK 3 face on the HDMI desktop (GitHub issue #10) -- runs as whoever
+# is at the keyboard, and joining Wi-Fi, renaming the Q and writing the store
+# need root. So it is a client of this bridge, like the app, and these methods
+# are its privileged half. They are served to LOOPBACK clients only: a phone
+# on the LAN has the Bluetooth setup and the app for this, and nothing on the
+# LAN may change the Q's Wi-Fi.
+#
+# The Wi-Fi half is nexusq-setupd's own SetupCore, loaded from its file, so
+# the app's Bluetooth setup and the local one join networks the same way
+# (one nmcli implementation, one error vocabulary). So are the setup-done
+# marker's reader and writer: whichever setup finishes first ends the Q's
+# freshness for both.
+SETUPD_PATH = os.environ.get("NEXUSQ_SETUPD", "/usr/bin/nexusq-setupd")
+LOCAL_SETUP_METHODS = frozenset({"getSetupState", "scanNetworks", "setWifi", "getNetworkState", "finishSetup"})
+LOCAL_SETUP_VIA = ("console", "desktop", "terminal")
+# What this bridge uses of nexusq-setupd (r9+).
+SETUPD_API = ("SetupCore", "Led", "Err", "SUCCESS_CMD", "setup_state", "mark_setup_done", "wifi_provisioned")
+
+
+def _is_loopback(addr):
+    host = addr[0] if isinstance(addr, tuple) and addr else ""
+    return str(host).startswith("127.") or host == "::1"
+
+
+def gate_local_method(method, addr):
+    """Refuse a local-setup method to a client that is not on the Q."""
+    if method in LOCAL_SETUP_METHODS and not _is_loopback(addr):
+        raise Err("forbidden", f"{method} is served to the Q's own wizard only")
+
+
+class LocalSetup:
+    def __init__(self, path=None, send=None, sleep=time.sleep):
+        self.path = path or SETUPD_PATH
+        self.send = send or nexusqd_send
+        self.sleep = sleep
+        self._mod = None
+        self._core = None
+        # nmcli is not ours to run twice at once: a second setWifi while the
+        # first one is still joining would delete the profile under it.
+        self.lock = threading.Lock()
+
+    def mod(self):
+        if self._mod is None:
+            try:
+                loader = importlib.machinery.SourceFileLoader("nexusq_setupd_core", self.path)
+                spec = importlib.util.spec_from_loader("nexusq_setupd_core", loader)
+                mod = importlib.util.module_from_spec(spec)
+                loader.exec_module(mod)
+            except (OSError, SyntaxError, ImportError) as e:
+                raise Err("unavailable", f"setup core not available: {e}") from e
+            # An OTA lands packages one transaction at a time in theory and
+            # in one in practice; still, a bridge next to a setupd older than
+            # r9 must say so instead of failing with an AttributeError
+            # ("internal") halfway through a method. Not a versioned
+            # depends=: pmbootstrap refuses `pkg>=ver` at build time (r103).
+            missing = [n for n in SETUPD_API if not hasattr(mod, n)]
+            if missing:
+                raise Err("unavailable", f"nexusq-setupd is too old for local setup (no {', '.join(missing)})")
+            self._mod = mod
+        return self._mod
+
+    def core(self):
+        if self._core is None:
+            m = self.mod()
+            # bt_mac "": the Bluetooth half (confirmColor) is not used here,
+            # and asking BlueZ for it would pull in D-Bus.
+            self._core = m.SetupCore(led=m.Led(), bt_mac="")
+        return self._core
+
+    def _call(self, method, params=None):
+        m = self.mod()
+        with self.lock:
+            try:
+                return self.core().handle(method, params or {})
+            except m.Err as e:
+                raise Err(e.code, e.message) from None
+
+    def state(self):
+        """The marker, plus what the wizard shows on its first page. A Q
+        that was set up by the app before the marker existed (every unit in
+        the field) has a Wi-Fi profile, and the app's setup cannot finish
+        without one: such a Q is recorded as set up ("migrated") the first
+        time anyone asks, instead of greeting its owner with a first-run
+        wizard after an update."""
+        m = self.mod()
+        st = m.setup_state()
+        provisioned = m.wifi_provisioned(self.core().run)
+        if not st["done"] and provisioned:
+            try:
+                m.mark_setup_done("migrated")
+                st = m.setup_state()
+                log("setup: a Q set up before the marker existed, recorded as set up")
+            except OSError as e:
+                log("setup: marker not written:", e)
+        return {**st, "wifiProvisioned": provisioned, "network": self.network()}
+
+    def network(self):
+        """setupd's Wi-Fi state, plus whether a cable is connected: a Q set
+        up locally may well live on Ethernet, and the wizard then offers to
+        keep that instead of asking for a Wi-Fi network."""
+        net = self._call("getNetworkState")
+        r = self.core().run(["nmcli", "-t", "-f", "TYPE,STATE", "dev", "status"], timeout=10)
+        lines = r.stdout.splitlines() if r.returncode == 0 else []
+        net["ethernet"] = any(ln.split(":")[:2] == ["ethernet", "connected"] for ln in lines)
+        return net
+
+    def finish(self, p):
+        via = p.get("via")
+        if via not in LOCAL_SETUP_VIA:
+            raise Err("bad_request", f"via must be one of {', '.join(LOCAL_SETUP_VIA)}")
+        m = self.mod()
+        try:
+            m.mark_setup_done(via)
+        except OSError as e:
+            raise Err("unavailable", f"cannot record the finished setup: {e}") from e
+        log(f"setup finished on the {via}")
+        # The ring says so the way the app's setup does -- a green breathe --
+        # then goes back to the user's theme. Off the request's thread: the
+        # wizard's last page should not wait two seconds for a colour.
+        theme = _theme_load()
+
+        def ring():
+            self.send(m.SUCCESS_CMD)
+            self.sleep(2.0)
+            for c in THEME_CMDS[theme] if theme else ["auto"]:
+                self.send(c)
+
+        threading.Thread(target=ring, daemon=True).start()
+        # A Bluetooth setup window that is still open (a fresh Q) closes by
+        # itself within 15 s: nexusq-setupd watches the marker.
+        return m.setup_state()
+
+    def handle(self, method, p):
+        if method == "getSetupState":
+            return self.state(), []
+        if method == "finishSetup":
+            st = self.finish(p)
+            return st, [("setupStateChanged", st)]
+        if method == "setWifi":
+            # never logged: the PSK is in p
+            return self._call("setWifi", {k: p[k] for k in ("ssid", "psk", "security", "hidden") if k in p}), []
+        if method == "getNetworkState":
+            return self.network(), []
+        return self._call(method), []
+
+
 # --- Release watch: "a new Nexus Q release is out" (PROTOCOL §12c) -----------
 # The Q learns about a release on its own, so the app can tell its owner
 # without being opened. What a release IS comes from one small file published
@@ -5009,6 +5199,8 @@ class Bridge:
         # is one of its two reasons (PROTOCOL §12c). Its thread is started by
         # main(), so a test can build a Bridge without one.
         self.update_led = UpdateLed(nexusqd_send)
+        # The local wizard's privileged half (PROTOCOL §17).
+        self.local_setup = LocalSetup()
         # Installs are jobs (OtaRunner, in its own unit); this watches them.
         # Its thread is started by main(), like the release watch's.
         self.ota = OtaJobs(
@@ -5138,7 +5330,9 @@ class Bridge:
         reboot PulseAudio already restored the same values: nothing is set."""
         saved = self.volumes.get(oid)
         try:
-            if saved is not None:
+            if saved is None:
+                self._first_volume(oid, sink)
+            else:
                 vol, muted = self.mixer.get(sink)
                 if vol is not None and (vol, bool(muted)) != saved:
                     self.mixer.set_volume(sink, saved[0])  # implies unmute
@@ -5152,6 +5346,23 @@ class Bridge:
                     )
         finally:
             self.volumes.settle(oid)
+
+    def _first_volume(self, oid, sink):
+        """Cap a never-seen output's first level (FIRST_VOLUME) and keep it,
+        so the next flash puts back this level and not PulseAudio's default.
+        A sink already at or below the cap is left alone."""
+        cap = FIRST_VOLUME.get(oid)
+        if cap is None:
+            return
+        vol, muted = self.mixer.get(sink)
+        if vol is None or vol <= cap:
+            return
+        # Lowered, and never un-muted, not even for a moment: the Q is
+        # adjusting a level on its own here, not the user asking to hear it.
+        self.mixer.set_volume(sink, cap, unmute=False)
+        self.volumes.settle(oid)
+        self.volumes.note(oid, cap, bool(muted))
+        log(f"first volume for {oid}: {cap}% (the sink said {vol}%)")
 
     def _restart_user_unit(self, unit):
         """try-restart a user unit, noting when (see _user_restarts)."""
@@ -5482,6 +5693,8 @@ class Bridge:
             return self.dispatch_transport(method)
         if method == "startSetupMode":
             return start_setup_mode(), []
+        if method in LOCAL_SETUP_METHODS:
+            return self.local_setup.handle(method, p)
         if method == "setName":
             r = set_name(p)
             # `self.state` snapshots the name at start-up; without this, every
@@ -6192,6 +6405,7 @@ def client_thread(bridge, sock, addr):
         rid = obj.get("id")
         events = []
         try:
+            gate_local_method(method, addr)
             result, events = bridge.handle(method, obj.get("params"))
             if rid is not None:
                 bridge.send_to(cid, (json.dumps({"id": rid, "ok": True, "result": result}) + "\n").encode())

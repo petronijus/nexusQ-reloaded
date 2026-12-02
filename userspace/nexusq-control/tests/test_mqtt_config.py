@@ -79,16 +79,60 @@ class TestSetMqttConfig(unittest.TestCase):
     def test_validation(self):
         for bad in (
             {"username": "u", "password": "p"},
-            {"host": "h", "password": "p"},
-            {"host": "h", "username": "u"},
+            {"host": "h", "password": "p"},  # a password needs a user name
+            {"host": "h", "username": " ", "password": "p"},
+            {"host": "h", "username": 7},
+            {"host": "h", "username": "u", "password": 7},
             {"host": " ", "username": "u", "password": "p"},
-            {"host": "h", "username": "u", "password": ""},
             {"host": "h", "username": "u", "password": "p", "port": 0},
             {"host": "h", "username": "u", "password": "p", "port": "1883"},
         ):
             with self.assertRaises(MOD.Err):
                 self._set(bad)
         self.assertFalse(os.path.exists(self.path))
+
+    def test_anonymous(self):
+        # issue #7: a broker that allows anonymous clients needs no credentials
+        for p in ({"host": "h"}, {"host": "h", "username": "", "password": ""}, {"host": "h", "username": None}):
+            st = self._set(p)
+            conf = json.load(open(self.path))
+            self.assertNotIn("username", conf)
+            self.assertNotIn("password", conf)
+            self.assertEqual(st["username"], "")
+            self.assertTrue(st["configured"])
+
+    def test_username_without_password(self):
+        self._set({"host": "h", "username": "u"})
+        conf = json.load(open(self.path))
+        self.assertEqual(conf["username"], "u")
+        self.assertNotIn("password", conf)
+
+    def test_no_password_key_keeps_the_stored_one_for_the_same_user(self):
+        # review 2026-12-01: an edit from a client that never saw the password
+        # (another phone, the local wizard) must not log the Q out
+        self._set({"host": "a", "username": "u", "password": "kept"})
+        self._set({"host": "b", "username": "u", "prefix": "q"})
+        conf = json.load(open(self.path))
+        self.assertEqual((conf["host"], conf["username"], conf["password"]), ("b", "u", "kept"))
+
+    def test_an_explicit_empty_password_clears_it(self):
+        self._set({"host": "a", "username": "u", "password": "old"})
+        for clear in ("", None):
+            self._set({"host": "a", "username": "u", "password": clear})
+            self.assertNotIn("password", json.load(open(self.path)))
+            self._set({"host": "a", "username": "u", "password": "old"})
+
+    def test_another_user_does_not_inherit_the_password(self):
+        self._set({"host": "a", "username": "u", "password": "old"})
+        self._set({"host": "a", "username": "someone-else"})
+        self.assertNotIn("password", json.load(open(self.path)))
+
+    def test_going_anonymous_drops_both(self):
+        self._set({"host": "a", "username": "u", "password": "old"})
+        self._set({"host": "a"})
+        conf = json.load(open(self.path))
+        self.assertNotIn("username", conf)
+        self.assertNotIn("password", conf)
 
     def test_overwrite_is_atomic_replacement(self):
         self._set({"host": "a", "username": "u", "password": "p1"})
