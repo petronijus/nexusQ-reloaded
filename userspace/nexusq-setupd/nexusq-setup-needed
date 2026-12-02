@@ -27,4 +27,27 @@ if ! types=$(nmcli -t -f TYPE connection show 2>/dev/null); then
 fi
 
 printf '%s\n' "$types" | grep -q '^802-11-wireless$' && exit 1
+
+# No Wi-Fi profile. A Q that finished a setup somewhere (the app, or the local
+# wizard on the console, the desktop or in a terminal) and lives on a cable is
+# not waiting to be provisioned: without this it would stay discoverable and
+# pairable for good. But the marker alone must never close the window: a
+# set-up Q with no Wi-Fi profile and no cable has no other way back onto the
+# network (startSetupMode needs the network, and the marker survives a flash).
+# So it counts only together with a wired link that has carrier.
+setup_done() {
+	# json.dump writes the marker (setupd, nexusq-control): `"done": true`
+	grep -q '"done": *true' "${NEXUSQ_SETUP_CONF:-/etc/nexusq/setup.json}" 2>/dev/null
+}
+wired_uplink() {
+	# an Ethernet port (ARPHRD_ETHER, no DEVTYPE: not wlan, not the USB gadget)
+	# with carrier
+	for i in "${NQ_SYS_NET:-/sys/class/net}"/*; do
+		[ "$(cat "$i/type" 2>/dev/null)" = 1 ] || continue
+		grep -q '^DEVTYPE=' "$i/uevent" 2>/dev/null && continue
+		[ "$(cat "$i/carrier" 2>/dev/null)" = 1 ] && return 0
+	done
+	return 1
+}
+setup_done && wired_uplink && exit 1
 exit 0

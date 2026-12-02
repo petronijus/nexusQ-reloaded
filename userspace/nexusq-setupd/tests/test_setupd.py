@@ -78,6 +78,93 @@ class TestScanParsing(unittest.TestCase):
         )
 
 
+class TestSetupMarker(unittest.TestCase):
+    """The setup-done marker that decides whether a Q is fresh."""
+
+    def setUp(self):
+        self.mod = load_daemon()
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.path = os.path.join(self.dir.name, "setup.json")
+
+    def _write(self, raw):
+        with open(self.path, "w") as f:
+            f.write(raw)
+
+    def test_missing_is_fresh(self):
+        self.assertEqual(self.mod.setup_state(self.path), {"done": False, "via": None, "at": None})
+
+    def test_garbage_is_fresh(self):
+        for raw in ("{nope", "[]", '{"done": "yes"}', '{"done": 1}', '{"via": "app"}'):
+            self._write(raw)
+            self.assertFalse(self.mod.setup_state(self.path)["done"], raw)
+
+    def test_round_trip_through_the_persist_link(self):
+        store = os.path.join(self.dir.name, "persist", "settings", "setup.json")
+        os.symlink(store, self.path)  # dangling, as on a brand-new store
+        self.assertFalse(self.mod.setup_state(self.path)["done"])
+        self.mod.mark_setup_done("console", self.path, now=0)
+        self.assertTrue(os.path.islink(self.path), "written through the link, never over it")
+        st = self.mod.setup_state(self.path)
+        self.assertEqual((st["done"], st["via"]), (True, "console"))
+
+    def test_unknown_via_is_refused_and_unknown_read_is_none(self):
+        with self.assertRaises(ValueError):
+            self.mod.mark_setup_done("phone", self.path)
+        self._write('{"done": true, "via": "phone", "at": 5}')
+        self.assertEqual(self.mod.setup_state(self.path), {"done": True, "via": None, "at": None})
+
+
+class TestFinishedElsewhere(unittest.TestCase):
+    def setUp(self):
+        self.mod = load_daemon()
+        self.core = self.mod.SetupCore(run=mock.Mock(), led=mock.Mock(), bt_mac="")
+
+    def test_a_local_setup_during_the_session_ends_it(self):
+        states = iter([{"done": False}, {"done": False}, {"done": True}])
+        st = lambda: next(states)  # noqa: E731
+        self.assertFalse(self.core.finished_elsewhere(st))  # session start
+        self.assertFalse(self.core.finished_elsewhere(st))
+        self.assertTrue(self.core.finished_elsewhere(st))
+
+    def test_a_migrated_marker_does_not_end_the_apps_session(self):
+        # nexusq-control records "migrated" as soon as it sees the profile the
+        # app's setWifi just made; the app still has name, theme and finish
+        states = iter([{"done": False}, {"done": True, "via": "migrated"}])
+        st = lambda: next(states)  # noqa: E731
+        self.assertFalse(self.core.finished_elsewhere(st))
+        self.assertFalse(self.core.finished_elsewhere(st))
+
+    def test_a_reprovision_of_a_set_up_q_is_not_ended(self):
+        # startSetupMode on a Q that was set up long ago: the marker says done
+        # from the start, and that must not close the window at once
+        st = lambda: {"done": True}  # noqa: E731
+        self.assertFalse(self.core.finished_elsewhere(st))
+        self.assertFalse(self.core.finished_elsewhere(st))
+
+
+class TestWiredUplink(unittest.TestCase):
+    def _net(self, d, name, type_="1", carrier="1", devtype=None):
+        p = os.path.join(d, name)
+        os.makedirs(p)
+        uevent = f"DEVTYPE={devtype}" if devtype else "INTERFACE=x"
+        for f, v in (("type", type_), ("carrier", carrier), ("uevent", uevent)):
+            with open(os.path.join(p, f), "w") as fh:
+                fh.write(v + "\n")
+
+    def test_only_an_ethernet_port_with_carrier_counts(self):
+        mod = load_daemon()
+        with tempfile.TemporaryDirectory() as d:
+            self._net(d, "lo", type_="772")
+            self._net(d, "wlan0", devtype="wlan")
+            self._net(d, "usb0", devtype="gadget")
+            self._net(d, "eth0", carrier="0")
+            self.assertFalse(mod.wired_uplink(d))
+            with open(os.path.join(d, "eth0", "carrier"), "w") as fh:
+                fh.write("1\n")
+            self.assertTrue(mod.wired_uplink(d))
+
+
 class TestSetupCore(unittest.TestCase):
     def _core(self, mod):
         return mod.SetupCore(run=mock.Mock(), led=mock.Mock(), bt_mac="F8:8F:CA:20:49:E5")
@@ -193,8 +280,31 @@ class TestSetupCore(unittest.TestCase):
         with self.assertRaises(mod.Err) as cm:
             core.handle("setWifi", {"ssid": "MyNet", "psk": "wrong", "security": "wpa-psk"})
         self.assertEqual(cm.exception.code, "wrong_password")
-        # the failed profile must be deleted
-        self.assertIn(["nmcli", "connection", "delete", "wifi"], calls)
+        # the failed attempt is deleted -- and ONLY the attempt: the profile the
+        # Q already had survives a wrong password (r9), and NM is asked to go
+        # back to it without waiting
+        self.assertIn(["nmcli", "connection", "delete", "wifi-new"], calls)
+        self.assertNotIn(["nmcli", "connection", "delete", "wifi"], calls)
+        self.assertIn(["nmcli", "-w", "0", "connection", "up", "wifi"], calls)
+
+    def test_set_wifi_replaces_the_profile_only_once_joined(self):
+        mod = load_daemon()
+        core = self._core(mod)
+        calls = []
+
+        def fake_run(args, **kw):
+            calls.append(args)
+            return mock.Mock(returncode=0, stdout="", stderr="")
+
+        core.run = fake_run
+        core.handle("setWifi", {"ssid": "MyNet", "psk": "secret", "security": "wpa-psk"})
+        up = calls.index(["nmcli", "connection", "up", "wifi-new"])
+        delete_old = calls.index(["nmcli", "connection", "delete", "wifi"])
+        rename = calls.index(["nmcli", "connection", "modify", "wifi-new", "connection.id", "wifi"])
+        self.assertLess(up, delete_old)
+        self.assertLess(delete_old, rename)
+        add = [c for c in calls if c[:3] == ["nmcli", "connection", "add"]][0]
+        self.assertEqual(add[add.index("con-name") + 1], "wifi-new")
 
     def test_set_wifi_missing_ssid(self):
         mod = load_daemon()
@@ -237,17 +347,34 @@ class TestSetupCore(unittest.TestCase):
             core.handle("setWifi", {"ssid": "MyNet", "psk": "SECRETPSK", "security": "wpa-psk"})
         self.assertNotIn("SECRETPSK", cm.exception.message)
         self.assertIn(cm.exception.code, ("internal", "timeout"))
-        self.assertIn(["nmcli", "connection", "delete", "wifi"], calls)
-        # cleanup must happen after the failing add call (last call in the list)
-        self.assertEqual(calls[-1], ["nmcli", "connection", "delete", "wifi"])
+        # cleanup happens after the failing add call, and only of the attempt
+        add_at = max(i for i, c in enumerate(calls) if c[:3] == ["nmcli", "connection", "add"])
+        self.assertIn(["nmcli", "connection", "delete", "wifi-new"], calls[add_at:])
+        self.assertNotIn(["nmcli", "connection", "delete", "wifi"], calls)
 
     def test_finish_setup_sets_finished(self):
         mod = load_daemon()
         core = self._core(mod)
         # provisioned: `nmcli -t -f TYPE connection show` lists a wifi profile
         core.run = lambda *a, **k: mock.Mock(returncode=0, stdout="802-11-wireless\n", stderr="")
-        r = core.handle("finishSetup", {})
+        with tempfile.TemporaryDirectory() as d:
+            marker = os.path.join(d, "setup.json")
+            with mock.patch.object(mod, "SETUP_CONF_PATH", marker):
+                self.assertFalse(mod.setup_state()["done"], "a fresh Q")
+                r = core.handle("finishSetup", {})
+                # the app's setup ends the Q's freshness: no local wizard
+                st = mod.setup_state()
         self.assertTrue(r["done"])
+        self.assertTrue(core.finished)
+        self.assertEqual((st["done"], st["via"]), (True, "app"))
+        self.assertTrue(st["at"])
+
+    def test_finish_setup_survives_an_unwritable_marker(self):
+        mod = load_daemon()
+        core = self._core(mod)
+        core.run = lambda *a, **k: mock.Mock(returncode=0, stdout="802-11-wireless\n", stderr="")
+        with mock.patch.object(mod, "mark_setup_done", side_effect=OSError("read-only")):
+            self.assertTrue(core.handle("finishSetup", {})["done"])
         self.assertTrue(core.finished)
 
     def test_finish_setup_refused_before_wifi_joined(self):

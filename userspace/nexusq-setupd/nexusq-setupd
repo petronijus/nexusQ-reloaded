@@ -19,6 +19,7 @@ Config via env:
   NEXUSQ_SETUP_UUID     (default 8e1f0cf7-508f-4875-b62c-fcd67e2f3d3a)
   NEXUSQD_SOCK          (default /run/nexusqd.sock)
   NEXUSQ_IDENTITY       (default /etc/nexusq/device.json)
+  NEXUSQ_SETUP_CONF     (default /etc/nexusq/setup.json -- the setup-done marker)
   NEXUSQ_SETUP_TIMEOUT  (default 600 s of inactivity -> exit)
   NEXUSQ_WLAN_IFACE     (default wlan0)
 """
@@ -39,9 +40,18 @@ IDENTITY_PATH = os.environ.get("NEXUSQ_IDENTITY", "/etc/nexusq/device.json")
 # The same file nexusq-control persists the theme in (a symlink into the
 # persist store since device r116) and restores it from at boot.
 THEME_CONF_PATH = os.environ.get("NEXUSQ_THEME_CONF", "/etc/nexusq/theme.json")
+# The setup-done marker. A Q is FRESH until a setup has finished somewhere --
+# in the app (this daemon), on the HDMI console, on the HDMI desktop or in a
+# terminal (nexusq-setup through nexusq-control): whichever finishes first
+# writes it, and its absence is what starts the local first-run wizard. A
+# symlink into the persist store (device r135), so a flash keeps it.
+SETUP_CONF_PATH = os.environ.get("NEXUSQ_SETUP_CONF", "/etc/nexusq/setup.json")
+SETUP_VIA = ("app", "console", "desktop", "terminal", "migrated")
 SETUP_TIMEOUT = float(os.environ.get("NEXUSQ_SETUP_TIMEOUT", "600"))
 WLAN = os.environ.get("NEXUSQ_WLAN_IFACE", "wlan0")
 FORCE_FLAG = "/run/nexusq-setup.force"
+PROFILE = "wifi"  # the NM profile setup creates
+STAGING_PROFILE = "wifi-new"  # a join in progress; becomes PROFILE once up
 SPIN_CMD = "spin 0 153 204"  # idle/waiting: stock #0099CC blue, default rate
 CONNECTING_CMD = "spin 0 153 204 0.4"  # joining WiFi: same blue, SLOW = "working"
 SUCCESS_SPIN = "spin 0 220 60 1.6"  # WiFi joined: FAST green = "got it!"
@@ -112,6 +122,61 @@ def write_json_through(path, obj):
 
 def write_identity(path, ident):
     write_json_through(path, ident)
+
+
+def setup_state(path=None):
+    """The setup-done marker: {"done": bool, "via": str|None, "at": str|None}.
+    Anything but a readable marker that says done -- missing, a dangling
+    persist link, garbage -- is a fresh Q: the worst that does is show the
+    first-run wizard once more."""
+    path = path or SETUP_CONF_PATH
+    try:
+        with open(path) as f:
+            raw = json.load(f)
+    except (OSError, ValueError):
+        raw = None
+    if not isinstance(raw, dict) or raw.get("done") is not True:
+        return {"done": False, "via": None, "at": None}
+    via = raw.get("via")
+    at = raw.get("at")
+    return {
+        "done": True,
+        "via": via if via in SETUP_VIA else None,
+        "at": at if isinstance(at, str) else None,
+    }
+
+
+def wired_uplink(sys_net=None):
+    """An Ethernet port with carrier (ARPHRD_ETHER and no DEVTYPE: not the
+    Wi-Fi, not the USB gadget). The same rule as nexusq-setup-needed's."""
+    base = sys_net or os.environ.get("NQ_SYS_NET", "/sys/class/net")
+    try:
+        names = os.listdir(base)
+    except OSError:
+        return False
+    for name in names:
+        d = os.path.join(base, name)
+
+        def read(f, d=d):
+            try:
+                with open(os.path.join(d, f)) as fh:
+                    return fh.read()
+            except OSError:
+                return ""
+
+        if read("type").strip() != "1" or "DEVTYPE=" in read("uevent"):
+            continue
+        if read("carrier").strip() == "1":
+            return True
+    return False
+
+
+def mark_setup_done(via, path=None, now=None):
+    """Write the marker (through the persist link). Raises OSError."""
+    if via not in SETUP_VIA:
+        raise ValueError(f"unknown setup path {via!r}")
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(now))
+    write_json_through(path or SETUP_CONF_PATH, {"done": True, "via": via, "at": stamp})
 
 
 def sanitize_hostname(name):
@@ -220,10 +285,31 @@ class SetupCore:
         self.bt_mac = bt_mac if bt_mac is not None else bt_adapter_mac()
         self.finished = False
         self.chosen_theme = None
+        # Whether the Q was already set up when this session began (a
+        # re-provision through startSetupMode). Only a setup that finishes
+        # ELSEWHERE during the session -- the local wizard -- ends it.
+        self.began_done = None
         self.last_activity = time.monotonic()
 
     def touch(self):
         self.last_activity = time.monotonic()
+
+    def finished_elsewhere(self, state=None):
+        """Did a local setup (nexusq-setup on the console, the desktop or a
+        terminal) finish while this session was open? Then the Bluetooth
+        window has no purpose left and closes, the clean way.
+
+        A "migrated" marker is not a setup that finished: nexusq-control
+        writes it the moment it first sees a Wi-Fi profile -- which this very
+        session may just have created, between the app's setWifi and its
+        finishSetup -- and ending the session there would cut the app's
+        wizard short before the name and the theme."""
+        st = (state or setup_state)()
+        done = st["done"] and st.get("via") != "migrated"
+        if self.began_done is None:
+            self.began_done = done
+            return False
+        return done and not self.began_done
 
     # The ring during a setup session. The user may have switched the ring
     # off in the app (nexusq-control sends nexusqd `dark 1`), and setup cannot
@@ -293,12 +379,12 @@ class SetupCore:
             raise Err("unavailable", "wifi scan failed")
         return {"networks": parse_wifi_list(r.stdout)}
 
-    def _delete_wifi_profile(self):
+    def _delete_wifi_profile(self, name):
         # best-effort cleanup; never let a delete failure mask the real error
         # or leak subprocess internals (see _set_wifi for why we never str()
         # a SubprocessError on this path)
         try:
-            self.run(["nmcli", "connection", "delete", "wifi"], timeout=15)
+            self.run(["nmcli", "connection", "delete", name], timeout=15)
         except subprocess.SubprocessError:
             pass
 
@@ -317,8 +403,13 @@ class SetupCore:
         # slow spin while we join (confirmColor left a solid color) — the
         # calmer rate reads as "working on it"
         self.led.send(CONNECTING_CMD)
-        # replace any previous attempt/profile of the same name
-        self._delete_wifi_profile()
+        # The new network is joined under a STAGING name and only replaces the
+        # working profile once it is up (r9). Deleting "wifi" first, as before,
+        # meant one wrong password left a provisioned Q with no profile at all
+        # -- and once a setup has finished somewhere (the setup-done marker) no
+        # Bluetooth window opens for a Q that still has an uplink, so a typo in
+        # a re-provision must never cost the network the Q already had.
+        self._delete_wifi_profile(STAGING_PROFILE)  # a half-made earlier attempt
         add = [
             "nmcli",
             "connection",
@@ -326,7 +417,7 @@ class SetupCore:
             "type",
             "wifi",
             "con-name",
-            "wifi",
+            STAGING_PROFILE,
             "ifname",
             WLAN,
             "ssid",
@@ -352,7 +443,7 @@ class SetupCore:
             self._fail_join("internal", "profile create failed")
         up_failure = None
         try:
-            up = self.run(["nmcli", "connection", "up", "wifi"], timeout=90)
+            up = self.run(["nmcli", "connection", "up", STAGING_PROFILE], timeout=90)
         except subprocess.TimeoutExpired:
             up_failure = "timeout"
         except subprocess.SubprocessError:
@@ -363,6 +454,12 @@ class SetupCore:
             self._fail_join("internal", "wifi join failed")
         if up.returncode != 0:
             self._fail_join(classify_nm_error(up.stderr), "wifi join failed")
+        # Joined: the staging profile becomes THE profile.
+        self._delete_wifi_profile(PROFILE)
+        try:
+            self.run(["nmcli", "connection", "modify", STAGING_PROFILE, "connection.id", PROFILE], timeout=15)
+        except subprocess.SubprocessError:
+            pass  # still a working Wi-Fi profile, under the staging name
         ip = self._wlan_ip()
         # brief fast-green "got it!" spin; the wizard moves on to name/theme
         self.led.send(SUCCESS_SPIN)
@@ -372,7 +469,14 @@ class SetupCore:
         # every WiFi-join failure lands here: drop the half-made profile and
         # turn the ring RED so the failure is visible on the device too (it
         # persists until the next attempt re-sends the slow-blue CONNECTING_CMD).
-        self._delete_wifi_profile()
+        self._delete_wifi_profile(STAGING_PROFILE)
+        # The previous network, if there was one, is still configured: ask NM
+        # to go back to it without waiting (-w 0), so the Q is not left off
+        # the network until its next autoconnect attempt.
+        try:
+            self.run(["nmcli", "-w", "0", "connection", "up", PROFILE], timeout=10)
+        except subprocess.SubprocessError:
+            pass
         self.led.send(ERROR_CMD)
         raise Err(code, msg)
 
@@ -446,6 +550,14 @@ class SetupCore:
         # with no wifi profile on disk).
         if not wifi_provisioned(self.run):
             raise Err("bad_request", "cannot finish setup before wifi is joined")
+        # The app's setup is done: the Q is no longer fresh, so the local
+        # first-run wizard stays away. Not fatal when the store is not
+        # writable -- the setup itself did finish; the wizard showing once more
+        # is the whole cost.
+        try:
+            mark_setup_done("app")
+        except OSError as e:
+            log("setup-done marker not written:", e)
         self.led.send(SUCCESS_CMD)
         time.sleep(2.0)
         if self.chosen_theme:
@@ -638,11 +750,26 @@ def _run_transport():
     except OSError:
         pass
 
+    # Opened on purpose (startSetupMode) or by the boot check? Recorded before
+    # this session arms the flag for its own crash-restart below.
+    began_forced = os.path.exists(FORCE_FLAG)
+    core.finished_elsewhere()  # note whether the Q was already set up
     core.begin_led()
     log("setup mode active: discoverable, RFCOMM profile", SETUP_UUID)
 
     def _idle_check():
         if core.finished:
+            loop.quit()
+            return False
+        if core.finished_elsewhere():
+            log("setup finished locally -> leaving setup mode")
+            loop.quit()
+            return False
+        # Opened at boot on a set-up Q whose cable had no carrier yet: once the
+        # cable is up, it is a Q on the network that nobody asked to
+        # re-provision (nexusq-setup-needed's own rule, re-checked here).
+        if not began_forced and setup_state()["done"] and wired_uplink():
+            log("set up and on Ethernet -> leaving setup mode")
             loop.quit()
             return False
         if time.monotonic() - core.last_activity > SETUP_TIMEOUT:
