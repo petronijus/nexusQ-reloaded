@@ -172,7 +172,15 @@ PMAPORTS_URL="https://gitlab.postmarketos.org/postmarketOS/pmaports.git"
 # this pin together with PMBOOTSTRAP_REF, and re-verify that the four pmbootstrap
 # monkey patches in Phase 6b still apply (they only WARN when they miss, and
 # backend.py is load-bearing: without it abuild hangs in fakeroot under qemu).
-PMAPORTS_REF="${PMAPORTS_REF:-11e89dfbb2f8ecc9bcc074ca4d62a609ffa50bf6}"
+# 2026-12-01: moved from 11e89dfb (2026-08-16) to 34bb06b4 (2026-12-01). The
+# binary repo floats while this pin does not, and upstream completed the bin-merge
+# in between (postmarketos-base 79 "enact bin-merge in core", 2026-11-15; systemd
+# "remove split-bin", 2026-11-23: systemd-udevd now ships /usr/bin/udevd). The old
+# pin lacks `supported_bin_merge=True`, so pmbootstrap 3.11.0 laid out a split
+# /usr/sbin and the binary-repo packages no longer matched it: Phase 9 died in
+# mkinitfs on `stat /sbin/udevd`. pmbootstrap_min_version is still 3.11.0, so the
+# Dockerfile pin stays.
+PMAPORTS_REF="${PMAPORTS_REF:-34bb06b48829f4475f52a619fd387697c2caf450}"
 if [ ! -d "$PMAPORTS" ]; then
     # A --depth=1 clone cannot check out an arbitrary commit, so fetch exactly
     # the pinned object. If the server refuses a by-SHA fetch (uploadpack

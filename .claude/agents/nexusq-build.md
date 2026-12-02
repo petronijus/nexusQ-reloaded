@@ -411,7 +411,7 @@ Both halves used to float, so what a build did depended on the day it ran:
 | what | where | pinned to |
 |---|---|---|
 | pmbootstrap | `Dockerfile`, `ARG PMBOOTSTRAP_REF` | **3.11.0** |
-| pmaports | `docker-build.sh`, `PMAPORTS_REF` | **11e89dfbb2f8ecc9bcc074ca4d62a609ffa50bf6** |
+| pmaports | `docker-build.sh`, `PMAPORTS_REF` | **34bb06b48829f4475f52a619fd387697c2caf450** (moved 2026-12-01 for the upstream bin-merge) |
 
 On 2026-08-16 upstream pmaports raised `pmbootstrap_min_version` to 3.11.0 and
 **every build died in Phase 7b** against an image carrying 3.10.1. Bump the two
