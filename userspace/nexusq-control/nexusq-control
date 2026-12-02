@@ -3577,6 +3577,10 @@ OTA_UNIT = "nexusq-ota@{}.service"
 # of forking `systemctl is-active` twice a second for the length of a job.
 OTA_UNIT_CGROUP = "/sys/fs/cgroup/system.slice/system-nexusq\\x2dota.slice/nexusq-ota@{}.service/cgroup.procs"
 APK_BIN = os.environ.get("NEXUSQ_APK", "apk")
+# device-google-steelhead r136: lists (--check) and restores files an apk
+# transaction deleted while its database still lists them. OtaRunner._repair_missing.
+OTA_RESTORE_TOOL = os.environ.get("NEXUSQ_APK_RESTORE", "/usr/libexec/nexusq/nq-apk-restore")
+OTA_RESTORE_MISSING = 3  # its `--check` verdict "missing"; 0 is "nothing"; anything else is no verdict
 # apk's own name for a package in a cache (context.c default_cachename_spec):
 # `apk fetch` writes the download under it, so the install finds it cached.
 APK_CACHENAME_SPEC = "${name}-${version}.${hash:8}.apk"
@@ -3944,6 +3948,7 @@ class OtaRunner:
         self._stop_reason = None
         self._terminating = False
         self._shutdown = False
+        self._baseline = None
 
     # --- state ---------------------------------------------------------------
     def _load_job(self):
@@ -4031,9 +4036,11 @@ class OtaRunner:
             self.ensure_repo()
             os.makedirs(self.cache_dir, exist_ok=True)
             self._refresh_index()
+            self._baseline = self._check_missing()
             plan = self._plan()
             if plan["changes"] == 0:
                 log("ota: nothing to install")
+                self._repair_missing()
                 self.job["result"] = self._result(subprocess.CompletedProcess([], 0, stdout="", stderr=""))
                 return self._apply(self.job["result"])
             self._check_space(plan)
@@ -4050,6 +4057,7 @@ class OtaRunner:
             why = _apk_failed(res)
             if why:
                 raise OtaFailed(f"apk upgrade failed: {why}")
+            self._repair_missing()
             result = self._result(res)
             self._purge_cache()
             self.job["result"] = result
@@ -4221,6 +4229,96 @@ class OtaRunner:
             "triggerErrors": trig,
             "output": output,
         }
+
+    def _check_missing(self):
+        """[(package, path)] the apk database lists under the merged directories
+        but the disk lacks; [] when nothing is; None when there is no tool to
+        ask (device before r136). A tool that is there but gives no verdict
+        -- it cannot be started, times out, crashes (exit 1) -- fails the job:
+        "could not tell" must never read as "nothing missing" before a reboot."""
+        if not os.path.exists(OTA_RESTORE_TOOL):
+            return None
+        try:
+            r = self.run_cmd([OTA_RESTORE_TOOL, "--check"], capture_output=True, text=True, timeout=300)
+        except (OSError, subprocess.SubprocessError) as e:
+            raise OtaFailed(f"the check for missing files did not run ({e}); not rebooting") from None
+        found = [tuple(ln.split("\t", 1)) for ln in (r.stdout or "").splitlines() if "\t" in ln]
+        if r.returncode == 0 and not found:
+            return []
+        if r.returncode == OTA_RESTORE_MISSING and found:
+            return found
+        raise OtaFailed(f"the check for missing files gave no verdict (exit {r.returncode}); not rebooting")
+
+    def _owed_path(self):
+        return os.path.join(os.path.dirname(self.job_path), "ota-missing.json")
+
+    def _owed(self):
+        """Files an earlier job left missing: still this runner's to repair,
+        even though they are 'already missing' when the next job starts."""
+        j = _ota_read(self._owed_path()) or {}
+        return {tuple(x) for x in j.get("missing", []) if isinstance(x, list) and len(x) == 2}
+
+    def _repair_missing(self):
+        """No reboot, and no 'done', while a file this update removed is gone.
+
+        2026-12-02: upgrading systemd-udevd 262 -> 263 on a unit whose /bin
+        links to usr/bin deletes /usr/bin/udevadm (apk removes 262's obsolete
+        bin/udevadm through the link). apk counts it a success -- only the
+        mkinitfs trigger fails, which _INERT_TRIGGERS tolerates -- and a systemd
+        change reboots: into a boot without udev, so without modules, firmware
+        and network. device r136's trigger restores such files inside the
+        transaction; this is the runner's own check after it.
+
+        What counts is what this job broke: a file missing now that was not
+        missing at the job's start (self._baseline), plus anything an earlier
+        job left missing (ota-missing.json), so a retry with nothing to install
+        cannot end 'done' over a missing udevadm. Those are restored from the
+        job's cache (still there: the purge comes later), then `apk fix`ed --
+        through _run_apk, never killed on a timeout -- and if one is still
+        missing the job fails: the Q stays up on what it runs, and nothing
+        reboots it. A gap that was there before and is not ours (a file of a
+        package the repo no longer carries) is logged, never a reason to fail
+        every job from now on. docs/2026-12-02-udevadm-lost-in-the-bin-merge.md"""
+        missing = self._check_missing()
+        if missing is None:
+            return
+        before = set(self._baseline or ())
+        owed = self._owed()
+
+        def ours(found):
+            return [m for m in found if m not in before or m in owed]
+
+        if ours(missing):
+            log(
+                f"ota: {len(ours(missing))} file(s) missing after the transaction:",
+                ", ".join("/" + p for _, p in ours(missing)[:8]),
+            )
+            env = dict(os.environ, NQ_APK_CACHES=f"{self.cache_dir}:/etc/apk/cache:/var/cache/apk")
+            try:
+                self.run_cmd([OTA_RESTORE_TOOL], capture_output=True, text=True, timeout=600, env=env)
+            except (OSError, subprocess.SubprocessError) as e:
+                log("ota: nq-apk-restore failed:", e)
+            missing = self._check_missing()
+        if ours(missing):
+            pkgs = sorted({pkg for pkg, _ in ours(missing)})
+            log("ota: apk fix", " ".join(pkgs))
+            res = self._run_apk(
+                _ota_common(self.cache_dir) + ["--progress-fd", "{fd}", "fix", *pkgs], "installing", False
+            )
+            if res.returncode:
+                log(f"ota: apk fix exited {res.returncode}")
+            missing = self._check_missing()
+        bad = ours(missing)
+        _ota_write(self._owed_path(), {"missing": [list(m) for m in bad]})
+        if bad:
+            pkgs = " ".join(sorted({pkg for pkg, _ in bad}))
+            paths = ", ".join("/" + p for _, p in bad[:3])
+            raise OtaFailed(f"files are missing after the update ({paths}); not rebooting -- run `apk fix {pkgs}`")
+        if missing:
+            log(
+                f"ota: {len(missing)} file(s) were already missing before this job and are left as they are:",
+                ", ".join("/" + p for _, p in missing[:8]),
+            )
 
     def _run_apk(self, argv, phase, may_stop):
         """Run one apk process, reading its log and its --progress-fd as they come.

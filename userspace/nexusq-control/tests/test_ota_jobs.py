@@ -448,6 +448,155 @@ class TestRunner(unittest.TestCase):
         self.assertEqual(r.cmds[-1], ["systemctl", "--no-block", "reboot"])
         self.assertNotIn("auto", r.ring, "stays green into the reboot")
 
+    # --- files deleted by the transaction (2026-12-02, systemd-udevd 263) ----
+    UDEVADM = ("systemd-udevd", "usr/bin/udevadm")
+    OLD_GAP = ("ancient-libs", "usr/lib/libgone.so.1")
+    REBOOT = ["systemctl", "--no-block", "reboot"]
+
+    def base_change_rig(self, checks, simulate=None):
+        """A system job that changes musl (so it reboots). Each `nq-apk-restore
+        --check` answers with the next of checks: a list of missing (pkg, path),
+        or an int exit status with no output (a crash), or an exception."""
+        install = [
+            s if "nexusq-control" not in s[1] else ("log", "(2/2) Upgrading musl (1.2.6-r6 -> 1.2.6-r7)")
+            for s in INSTALL
+        ]
+        kw = {"install": install}
+        if simulate is not None:
+            kw["simulate"] = simulate
+        r = self.rig(**kw)
+        tool = os.path.join(r.tmp, "nq-apk-restore")
+        open(tool, "w").close()
+        p = patch.object(MOD, "OTA_RESTORE_TOOL", tool)
+        p.start()
+        self.addCleanup(p.stop)
+        states = list(checks)
+        r.checks = 0
+        orig = r.run_cmd
+
+        def run_cmd(argv, **kw):
+            if argv[:1] == [tool]:
+                r.cmds.append(list(argv))
+                if argv[1:] == ["--check"]:
+                    r.checks += 1
+                    now = states.pop(0) if len(states) > 1 else states[0]
+                    if isinstance(now, Exception):
+                        raise now
+                    if isinstance(now, int):
+                        return subprocess.CompletedProcess(argv, now, stdout="", stderr="Traceback ...")
+                    out = "".join(f"{pkg}\t{path}\n" for pkg, path in now)
+                    return subprocess.CompletedProcess(argv, 3 if now else 0, stdout=out, stderr="")
+                r.restore_env = kw.get("env", {})
+                return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+            return orig(argv, **kw)
+
+        r.run_cmd = run_cmd
+        r.tool = tool
+        r.owed = os.path.join(os.path.dirname(r.job_path), "ota-missing.json")
+        return r
+
+    def fixes(self, r):
+        return [a for a in r.apk_calls() if "fix" in a]
+
+    def test_nothing_missing_reboots_as_before(self):
+        r = self.base_change_rig([[]])
+        self.assertEqual(r.runner().run(), 0)
+        self.assertEqual(r.cmds[-1], self.REBOOT)
+        self.assertNotIn([r.tool], r.cmds, "nothing to restore, nothing run")
+
+    def test_a_missing_file_is_restored_from_the_jobs_cache_before_the_reboot(self):
+        r = self.base_change_rig([[], [self.UDEVADM], []])
+        self.assertEqual(r.runner().run(), 0)
+        self.assertIn([r.tool], r.cmds)
+        self.assertTrue(r.restore_env["NQ_APK_CACHES"].startswith(r.cache + ":"))
+        self.assertLess(r.cmds.index([r.tool]), r.cmds.index(self.REBOOT))
+        self.assertEqual(self.fixes(r), [], "restored without apk fix")
+        self.assertEqual(r.cmds[-1], self.REBOOT)
+
+    def test_restore_runs_before_the_cache_is_purged(self):
+        r = self.base_change_rig([[], [self.UDEVADM], []])
+        order = []
+        orig = r.run_cmd
+
+        def run_cmd(argv, **kw):
+            if argv == [r.tool]:
+                order.append("restore")
+            elif "purge" in argv:
+                order.append("purge")
+            return orig(argv, **kw)
+
+        r.run_cmd = run_cmd
+        r.runner().run()
+        self.assertEqual(order, ["restore", "purge"])
+
+    def test_apk_fix_when_the_cache_cannot_restore_it(self):
+        r = self.base_change_rig([[], [self.UDEVADM], [self.UDEVADM], []])
+        self.assertEqual(r.runner().run(), 0)
+        fixes = self.fixes(r)
+        self.assertEqual(len(fixes), 1)
+        self.assertEqual(fixes[0][-1], "systemd-udevd")
+        self.assertEqual(r.cmds[-1], self.REBOOT)
+
+    def test_apk_fix_is_never_run_with_a_timeout_that_kills_it(self):
+        # subprocess.run(timeout=) SIGKILLs apk mid-extract; the fix goes
+        # through the runner's own apk path, which always waits.
+        r = self.base_change_rig([[], [self.UDEVADM], [self.UDEVADM], []])
+        r.runner().run()
+        self.assertFalse([c for c in r.cmds if "fix" in c], "apk fix went through run_cmd")
+        self.assertEqual(len(self.fixes(r)), 1)
+
+    def test_still_missing_fails_the_job_and_never_reboots(self):
+        r = self.base_change_rig([[], [self.UDEVADM]])
+        self.assertEqual(r.runner().run(), 1)
+        job = r.job()
+        self.assertEqual(job["state"], "failed")
+        self.assertIn("/usr/bin/udevadm", job["error"])
+        self.assertIn("apk fix systemd-udevd", job["error"])
+        self.assertNotIn(self.REBOOT, r.cmds)
+        self.assertEqual(MOD._ota_read(r.owed), {"missing": [list(self.UDEVADM)]})
+
+    def test_a_retry_with_nothing_to_install_still_fails_over_an_owed_file(self):
+        # The failed job left udevadm owed; the retry installs nothing, and
+        # udevadm is "already missing" at its start -- it must not end done.
+        r = self.base_change_rig([[self.UDEVADM]], simulate="OK: 2136.8 MiB in 998 packages")
+        MOD._ota_write(r.owed, {"missing": [list(self.UDEVADM)]})
+        self.assertEqual(r.runner().run(), 1)
+        self.assertEqual(r.job()["state"], "failed")
+        self.assertEqual(len(self.fixes(r)), 1, "the retry tries apk fix")
+        self.assertNotIn(self.REBOOT, r.cmds)
+
+    def test_an_owed_file_that_comes_back_is_cleared(self):
+        r = self.base_change_rig([[self.UDEVADM], [self.UDEVADM], []], simulate="OK: 2136.8 MiB in 998 packages")
+        MOD._ota_write(r.owed, {"missing": [list(self.UDEVADM)]})
+        self.assertEqual(r.runner().run(), 0)
+        self.assertEqual(MOD._ota_read(r.owed), {"missing": []})
+
+    def test_a_gap_that_was_there_before_never_fails_a_job(self):
+        # A file of a package edge no longer carries: apk fix could never
+        # bring it back, and failing on it would block every update forever.
+        r = self.base_change_rig([[self.OLD_GAP]])
+        self.assertEqual(r.runner().run(), 0)
+        self.assertEqual(self.fixes(r), [])
+        self.assertNotIn([r.tool], r.cmds)
+        self.assertEqual(r.cmds[-1], self.REBOOT)
+
+    def test_a_crash_of_the_check_is_no_verdict_and_never_reboots(self):
+        r = self.base_change_rig([[], 1])
+        self.assertEqual(r.runner().run(), 1)
+        self.assertIn("no verdict", r.job()["error"])
+        self.assertNotIn(self.REBOOT, r.cmds)
+
+    def test_a_check_that_cannot_run_never_reboots(self):
+        r = self.base_change_rig([[], OSError("exec format error")])
+        self.assertEqual(r.runner().run(), 1)
+        self.assertIn("did not run", r.job()["error"])
+        self.assertNotIn(self.REBOOT, r.cmds)
+
+    def test_a_check_that_fails_before_the_install_changes_nothing(self):
+        r = self.base_change_rig([1])
+        self.assertEqual(r.runner().run(), 1)
+        self.assertFalse([a for a in r.apk_calls() if "upgrade" in a and "--simulate" not in a])
+
     def test_a_daemons_job_reports_what_it_upgraded(self):
         r = self.rig()
         r.runner("daemons").run()
