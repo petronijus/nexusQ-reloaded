@@ -1,0 +1,37 @@
+#!/bin/sh
+# The "Nexus Q Setup" icon on the desktop of the Q's user. /etc/skel carries it
+# for a home created later (a fresh image); a home that already exists (a Q
+# that takes this package by OTA) gets a copy here, executable and owned by
+# the user like any launcher on a desktop.
+#
+# Runs as root inside the user's home, so it never follows a link there: a
+# Desktop (or icon) that is a symlink is left alone -- otherwise a link to
+# /etc would have root write through it and hand the target to uid 10000.
+#
+# Never overwrites an icon the user moved, edited or deleted-and-recreated:
+# only a home without one gets it, and only once (a marker remembers it, so a
+# user who deletes the icon is not handed it back by every upgrade).
+# Never fatal: an upgrade must not fail over a desktop icon.
+# NQ_ROOT prefixes every path, for the tests.
+root=${NQ_ROOT:-}
+src=$root/usr/share/applications/nexusq-setup.desktop
+home=$root/home/user
+desk=$home/Desktop
+icon=$desk/nexusq-setup.desktop
+mark=$root/var/lib/nexusq-setup/desktop-icon-placed
+
+[ -f "$src" ] || exit 0
+[ -d "$home" ] && [ ! -L "$home" ] || exit 0
+[ -e "$mark" ] && exit 0
+owner=$(stat -c %u:%g "$home" 2>/dev/null) || exit 0
+if [ -L "$desk" ] || [ -L "$icon" ]; then
+	echo "nexusq-setup: $desk is a link; not placing the desktop icon" >&2
+elif [ ! -e "$icon" ]; then
+	{ [ -d "$desk" ] || { mkdir "$desk" && chown -h "$owner" "$desk"; }; } &&
+		cp "$src" "$icon" &&
+		chmod 755 "$icon" &&
+		chown -h "$owner" "$icon" ||
+		echo "nexusq-setup: could not place the desktop icon" >&2
+fi
+mkdir -p "${mark%/*}" && : >"$mark"
+exit 0

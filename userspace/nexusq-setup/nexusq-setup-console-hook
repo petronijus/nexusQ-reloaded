@@ -1,0 +1,54 @@
+#!/bin/sh
+# The first-run console wizard's two systemd hooks (nexusq-setup-console.service).
+#
+#   fresh        ExecCondition: exit 0 when the setup-done marker does not say
+#                done. File only, no bridge, no Python: this runs inside the
+#                start job of a unit that multi-user.target and the tty1 login
+#                prompt wait for on every boot. The finer answer (a Q the app
+#                set up before the marker existed) is nexusq-setup's own
+#                `--if-needed`, after the fork.
+#   hold-tty     ExecStartPre: create the flag getty@tty1's drop-in checks
+#                (ConditionPathExists=!), so the login prompt stays away while
+#                the wizard owns tty1.
+#   release-tty  ExecStopPost: drop that flag and give tty1 back to its login
+#                prompt -- unless the desktop has it. tinydm Conflicts= getty@tty1 and owns tty1, so
+#                starting the getty while the desktop runs or starts would
+#                stop the desktop; its own OnFailure= brings the getty back if
+#                the desktop fails.
+#
+# Why a flag file and not an ExecCondition on the getty: systemd applies a
+# unit's TTY settings (TTYVHangup=yes for getty) to its ExecCondition too, so
+# merely *asking* "is the wizard running?" from getty@tty1 hung tty1 up and
+# killed the wizard with SIGHUP (found on the Prague Q, 2026-12-02). A Condition*
+# is evaluated by PID 1 itself and touches no terminal.
+#
+# NEXUSQ_SETUP_CONF overrides the marker path, NQ_SETUP_RUN_DIR the flag's
+# directory (the unit's RuntimeDirectory=), for the tests.
+HOLD="${NQ_SETUP_RUN_DIR:-/run/nexusq-setup-console}/tty1"
+case "$1" in
+fresh)
+	# json.dump writes the marker (nexusq-setupd, nexusq-control)
+	! grep -qs '"done": *true' "${NEXUSQ_SETUP_CONF:-/etc/nexusq/setup.json}"
+	;;
+hold-tty)
+	: >"$HOLD"
+	;;
+release-tty)
+	# No flag: the wizard never held tty1 (a set-up Q, where ExecCondition
+	# skipped the unit -- systemd still runs ExecStopPost then). The getty
+	# starts as always; asking systemctl here would only slow every boot.
+	[ -e "$HOLD" ] || exit 0
+	rm -f "$HOLD"
+	case $(systemctl show -P ActiveState tinydm.service 2>/dev/null) in
+	active | activating | reloading) exit 0 ;;
+	esac
+	# A desktop start still queued (waiting for nexusq-sgx) reads "inactive";
+	# a getty start now would cancel it (tinydm Conflicts= getty@tty1).
+	[ -n "$(systemctl list-jobs --no-legend tinydm.service 2>/dev/null)" ] && exit 0
+	exec systemctl --no-block start getty@tty1.service
+	;;
+*)
+	echo "usage: nexusq-setup-console-hook fresh|hold-tty|release-tty" >&2
+	exit 2
+	;;
+esac

@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""nexusq-setup -- set up the Nexus Q from its own screen and keyboard.
+
+    nexusq-setup              the wizard in this terminal (console, ssh, serial)
+    nexusq-setup --gui        the wizard as a desktop window
+    nexusq-setup --needed     exit 0 when this Q was never set up (for units)
+
+On a Q that is already set up the same wizard opens with the current
+settings. A Q is fresh until a setup finishes anywhere: in the companion app,
+on the HDMI console, on the HDMI desktop or here. The privileged work is done
+by nexusq-control on 127.0.0.1:45015 (companion/PROTOCOL.md §17), so this runs
+as any user.
+
+Exit status: 0 finished (or, with --needed, setup is needed), 1 left before
+the end (or not needed), 2 usage, 3 the Nexus Q service is unreachable.
+"""
+
+import argparse
+import os
+import sys
+
+# The package lives beside this script in the source tree and in
+# /usr/lib/nexusq-setup on the device.
+for _lib in (os.environ.get("NEXUSQ_SETUP_LIB"), "/usr/lib/nexusq-setup", os.path.dirname(os.path.abspath(__file__))):
+    if _lib and os.path.isdir(os.path.join(_lib, "nexusq_setup")):
+        sys.path.insert(0, _lib)
+        break
+
+from nexusq_setup.core import (  # noqa: E402
+    BridgeClient,
+    BridgeError,
+    Unreachable,
+    Wizard,
+    setup_done_on_disk,
+    setup_needed,
+    wait_for_bridge,
+)
+from nexusq_setup.flow import Flow  # noqa: E402
+
+# "Left" is 4, not 1: an uncaught Python exception exits 1, and the console
+# unit counts "left" as a success (SuccessExitStatus=4). Sharing 1 would turn a
+# crashing first-run wizard into a clean exit nobody sees.
+EXIT_DONE, EXIT_LEFT, EXIT_USAGE, EXIT_UNREACHABLE = 0, 4, 2, 3
+
+
+def parse(argv):
+    ap = argparse.ArgumentParser(prog="nexusq-setup", description="Set up the Nexus Q from its own screen.")
+    ap.add_argument("--gui", action="store_true", help="show the wizard as a desktop window")
+    ap.add_argument("--fullscreen", action="store_true", help="with --gui: cover the screen (first-run autostart)")
+    ap.add_argument("--if-needed", action="store_true", help="start only when this Q was never set up")
+    ap.add_argument("--needed", action="store_true", help="only report: exit 0 when setup is needed, 1 when not")
+    ap.add_argument("--wait", type=float, default=0.0, metavar="S", help="wait up to S seconds for the Q's service")
+    ap.add_argument(
+        "--via",
+        choices=("console", "desktop", "terminal"),
+        help="where the setup is done (recorded with it; default: desktop with --gui, terminal otherwise)",
+    )
+    return ap.parse_args(argv)
+
+
+def main(argv=None):
+    a = parse(sys.argv[1:] if argv is None else argv)
+    client = BridgeClient()
+    if a.needed:
+        return 0 if setup_needed(client, wait_s=a.wait) else 1
+    if a.if_needed and not setup_needed(client, wait_s=a.wait):
+        return EXIT_DONE
+    via = a.via or ("desktop" if a.gui else "terminal")
+    if a.wait:
+        wait_for_bridge(client, a.wait)
+    try:
+        wizard = Wizard(client, via).load()
+    except Unreachable as e:
+        return fail(a, f"The Nexus Q service (nexusq-control) is not answering: {e.message}", EXIT_UNREACHABLE)
+    except BridgeError as e:
+        if e.code == "unknown_method":
+            return fail(a, "This Nexus Q's software is too old for local setup. Update it first.", EXIT_UNREACHABLE)
+        return fail(a, f"The Nexus Q refused to start the setup: {e}", EXIT_UNREACHABLE)
+
+    def make_flow(ui):
+        return Flow(wizard, ui)
+
+    try:
+        if a.gui:
+            from nexusq_setup import gui
+
+            finished = gui.run(make_flow, fullscreen=a.fullscreen)
+        else:
+            from nexusq_setup import tui
+
+            # A first-run wizard on the console steps aside once the setup is
+            # finished anywhere else (the app, the desktop, ssh): the marker.
+            stop_when = (lambda: setup_done_on_disk()) if wizard.fresh else None
+            finished = tui.run(make_flow, stop_when=stop_when)
+            if finished == "elsewhere":
+                print("nexusq-setup: this Nexus Q was set up elsewhere; nothing left to do here.", file=sys.stderr)
+                return EXIT_DONE
+    finally:
+        client.close()
+    if not finished:
+        print("nexusq-setup: left before the end; run nexusq-setup again any time.", file=sys.stderr)
+    return EXIT_DONE if finished else EXIT_LEFT
+
+
+def fail(a, message, code):
+    print(f"nexusq-setup: {message}", file=sys.stderr)
+    if a.gui:
+        try:
+            from nexusq_setup import gui
+
+            gui.fatal(message)
+        except ImportError:
+            pass
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

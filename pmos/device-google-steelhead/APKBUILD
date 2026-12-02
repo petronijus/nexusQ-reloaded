@@ -3,7 +3,7 @@
 pkgname=device-google-steelhead
 pkgdesc="Google Nexus Q"
 pkgver=1.0
-pkgrel=134
+pkgrel=135
 url="https://postmarketos.org"
 license="MIT"
 arch="armv7"
@@ -57,6 +57,7 @@ depends="
 	nexusqd
 	nexusq-control
 	nexusq-setupd
+	nexusq-setup
 	nexusq-btagent
 	nexusq-mqtt
 	nexusq-alsa-vol
@@ -785,8 +786,12 @@ package() {
 	# r120 (Petr: everything the app sets survives a flash): the visualisation,
 	# the output, the volume + mute per output (nexusq-control r59), and the
 	# diagnostics mode, whose file the launchers read as uid 10000.
+	# r135: setup.json, the setup-done marker (GitHub issue #10): a Q is fresh,
+	# and the local first-run wizard runs, until a setup has finished in the
+	# app, on the console, on the desktop or in a terminal. Kept like the rest,
+	# so a flash of a set-up Q does not bring the wizard back.
 	for f in theme.json ring.json eq.json eq-presets.json brightness.json \
-			scene.json output.json volume.json; do
+			scene.json output.json volume.json setup.json; do
 		ln -s "/var/lib/nexusq/persist/settings/$f" "$pkgdir/etc/nexusq/$f"
 	done
 	install -dm755 "$pkgdir"/var/lib/nexusq

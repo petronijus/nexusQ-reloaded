@@ -70,6 +70,7 @@ for apkbuild in \
     "$SRC/pmos/nexusq-setupd/APKBUILD" \
     "$SRC/pmos/nexusq-btagent/APKBUILD" \
     "$SRC/pmos/nexusq-mqtt/APKBUILD" \
+    "$SRC/pmos/nexusq-setup/APKBUILD" \
     "$SRC/pmos/nexusq-alsa-vol/APKBUILD" \
     "$SRC/pmos/nexusq-kernel-ota/APKBUILD" \
     "$SRC/pmos/nexusq-rootfs-ab/APKBUILD" \
@@ -445,6 +446,31 @@ cp "$SRC/userspace/nexusq-mqtt/nexusq-mqtt.service"       "$NEXUSQMQTT_DIR/"
 cp "$SRC/userspace/nexusq-mqtt/96-nexusq-mqtt.preset"     "$NEXUSQMQTT_DIR/"
 echo "  Installed: nexusq-mqtt (aport + daemon -> main/nexusq-mqtt)"
 
+# nexusq-setup: the local setup wizard (console curses + desktop GTK; issue #10).
+# Its Python package is staged flat beside the APKBUILD and put back together
+# under /usr/lib/nexusq-setup/nexusq_setup by package().
+NEXUSQWIZ_DIR="$PMAPORTS/main/nexusq-setup"
+mkdir -p "$NEXUSQWIZ_DIR"
+cp "$SRC/pmos/nexusq-setup/APKBUILD"                          "$NEXUSQWIZ_DIR/"
+# One cp per file, named: tests/test_aports.py checks every source= is staged.
+cp "$SRC/userspace/nexusq-setup/nexusq-setup"                   "$NEXUSQWIZ_DIR/"
+cp "$SRC/userspace/nexusq-setup/nexusq-setup-console.service"   "$NEXUSQWIZ_DIR/"
+cp "$SRC/userspace/nexusq-setup/nexusq-setup-console-hook"      "$NEXUSQWIZ_DIR/"
+cp "$SRC/userspace/nexusq-setup/getty-tty1-nexusq-setup.conf"   "$NEXUSQWIZ_DIR/"
+cp "$SRC/userspace/nexusq-setup/96-nexusq-setup.preset"         "$NEXUSQWIZ_DIR/"
+cp "$SRC/userspace/nexusq-setup/nexusq-setup.desktop"           "$NEXUSQWIZ_DIR/"
+cp "$SRC/userspace/nexusq-setup/nexusq-setup-firstrun.desktop"  "$NEXUSQWIZ_DIR/"
+cp "$SRC/userspace/nexusq-setup/README.md"                      "$NEXUSQWIZ_DIR/"
+cp "$SRC/userspace/nexusq-setup/nexusq_setup/__init__.py"       "$NEXUSQWIZ_DIR/"
+cp "$SRC/userspace/nexusq-setup/nexusq_setup/core.py"           "$NEXUSQWIZ_DIR/"
+cp "$SRC/userspace/nexusq-setup/nexusq_setup/flow.py"           "$NEXUSQWIZ_DIR/"
+cp "$SRC/userspace/nexusq-setup/nexusq_setup/tui.py"            "$NEXUSQWIZ_DIR/"
+cp "$SRC/userspace/nexusq-setup/nexusq_setup/gui.py"            "$NEXUSQWIZ_DIR/"
+# The install scripts: post-upgrade is the same script (a symlink in the tree).
+cp "$SRC/userspace/nexusq-setup/nexusq-setup.post-install"      "$NEXUSQWIZ_DIR/"
+cp -L "$SRC/userspace/nexusq-setup/nexusq-setup.post-upgrade"   "$NEXUSQWIZ_DIR/"
+echo "  Installed: nexusq-setup (aport + wizard -> main/nexusq-setup)"
+
 # nexusq-alsa-vol: the `nexusq_vol` ALSA control plugin (C, armv7), staged flat.
 NEXUSQVOL_DIR="$PMAPORTS/main/nexusq-alsa-vol"
 mkdir -p "$NEXUSQVOL_DIR"
@@ -557,7 +583,7 @@ echo "  Installed: nexusq-sgx-mesa (aport + patches -> main/nexusq-sgx-mesa)"
 # whatever its provenance. To resurrect the override: git revert this commit.
 
 echo "  Converting line endings (CRLF -> LF)..."
-find "$PMAPORTS/device/testing/" "$NEXUSQD_DIR" "$NEXUSQCTL_DIR" "$NEXUSQSETUP_DIR" "$NEXUSQBTA_DIR" "$NEXUSQMQTT_DIR" "$NEXUSQKOTA_DIR" "$NEXUSQAB_DIR" "$SPEEXDSP_DIR" -type f \( -name "APKBUILD" -o -name "deviceinfo" -o -name "modules-initfs" -o -name "*.patch" -o -name "config-*" -o -name "*.c" -o -name "*.h" -o -name "Makefile" -o -name "*.service" -o -name "*.json" -o -name "*.preset" -o -name "nexusq-control" -o -name "nexusq-onevent" -o -name "nexusq-setupd" -o -name "nexusq-setup-needed" -o -name "nexusq-btagent" -o -name "nexusq-mqtt" -o -name "nq-slot" -o -name "nq-rootfs-ab" -o -name "nq-kernel-ota" \) -exec dos2unix -q {} +
+find "$PMAPORTS/device/testing/" "$NEXUSQD_DIR" "$NEXUSQCTL_DIR" "$NEXUSQSETUP_DIR" "$NEXUSQBTA_DIR" "$NEXUSQMQTT_DIR" "$NEXUSQWIZ_DIR" "$NEXUSQKOTA_DIR" "$NEXUSQAB_DIR" "$SPEEXDSP_DIR" -type f \( -name "APKBUILD" -o -name "deviceinfo" -o -name "modules-initfs" -o -name "*.patch" -o -name "config-*" -o -name "*.c" -o -name "*.h" -o -name "Makefile" -o -name "*.service" -o -name "*.json" -o -name "*.preset" -o -name "*.py" -o -name "*.desktop" -o -name "*.conf" -o -name "*.post-install" -o -name "*.post-upgrade" -o -name "nexusq-control" -o -name "nexusq-onevent" -o -name "nexusq-setupd" -o -name "nexusq-setup-needed" -o -name "nexusq-setup" -o -name "nexusq-setup-console-hook" -o -name "nexusq-btagent" -o -name "nexusq-mqtt" -o -name "nq-slot" -o -name "nq-rootfs-ab" -o -name "nq-kernel-ota" \) -exec dos2unix -q {} +
 echo "  Done."
 
 echo ""
@@ -1433,6 +1459,35 @@ else
 fi
 
 echo ""
+
+echo ""
+echo "=== Phase 7c5a: Build nexusq-setup package (noarch) ==="
+set +e
+# The local setup wizard (issue #10); noarch Python. Checksums: 7b.
+pmbootstrap $_ucross build nexusq-setup --arch armv7 --force 2>&1
+NEXUSQWIZ_RC=$?
+set -e
+echo "=== nexusq-setup build exit code: $NEXUSQWIZ_RC ==="
+if [ $NEXUSQWIZ_RC -eq 0 ]; then
+    # pkgrel-EXACT, as for nexusq-mqtt above.
+    _nqw_pv=$(sed -n 's/^pkgver=//p' "$SRC/pmos/nexusq-setup/APKBUILD" | head -1)
+    _nqw_pr=$(sed -n 's/^pkgrel=//p' "$SRC/pmos/nexusq-setup/APKBUILD" | head -1)
+    NEXUSQWIZ_APK=$(find "$WORK/packages" -name "nexusq-setup-${_nqw_pv}-r${_nqw_pr}.apk" -print -quit 2>/dev/null)
+    if [ -n "$NEXUSQWIZ_APK" ]; then
+        cp "$NEXUSQWIZ_APK" /tmp/output/ && echo "  Exported: $(basename "$NEXUSQWIZ_APK")"
+    else
+        echo "  FATAL: nexusq-setup built but the pkgrel-exact apk is not under $WORK/packages."
+        echo "  Continuing would let the rootfs install a STALE nexusq-setup from the warm repo."
+        exit 1
+    fi
+else
+    echo "  FATAL: nexusq-setup build failed -- key log lines:"
+    grep -n "ERROR\|error:\|FAILED" "$WORK/log.txt" 2>/dev/null | tail -30
+    echo ""
+    echo "  Refusing to continue: the rootfs would install a STALE nexusq-setup"
+    echo "  from the persistent work volume and every later gate would still pass."
+    exit 1
+fi
 
 echo ""
 echo "=== Phase 7c5b: Build nexusq-alsa-vol (the one-volume ALSA control plugin) ==="

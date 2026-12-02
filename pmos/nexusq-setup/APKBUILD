@@ -1,0 +1,65 @@
+# Nexus Q local setup wizard (GitHub issue #10): set up and configure the Q
+# from its own HDMI screen and keyboard, or any terminal -- a curses wizard on
+# the console / ssh / serial and the same wizard as a GTK 3 window on the HDMI
+# desktop. A fresh Q (no setup finished in the app or here) starts it by itself
+# on tty1 and on the desktop. Pure Python; the privileged half lives in
+# nexusq-control (PROTOCOL §17). See userspace/nexusq-setup/README.md.
+pkgname=nexusq-setup
+pkgver=0.1.0
+pkgrel=3
+pkgdesc="Nexus Q local setup wizard (console and desktop)"
+url="https://github.com/petronijus/nexusQ-reloaded"
+arch="noarch"
+license="GPL-2.0-only"
+# python3: the wizard (curses is in Alpine's python3). py3-gobject3 + gtk+3.0:
+# the desktop face; both are on the image already (setupd, blueman), so it adds
+# nothing. nexusq-control: the bridge it talks to, with the §17 local methods.
+depends="python3 py3-gobject3 gtk+3.0 nexusq-control"
+options="!check"
+install="$pkgname.post-install $pkgname.post-upgrade"
+# Staged flat next to this APKBUILD by docker-build.sh from userspace/nexusq-setup/.
+source="
+	nexusq-setup
+	__init__.py core.py flow.py tui.py gui.py
+	nexusq-setup-console.service nexusq-setup-console-hook getty-tty1-nexusq-setup.conf
+	96-nexusq-setup.preset
+	nexusq-setup.desktop nexusq-setup-firstrun.desktop
+	README.md
+"
+builddir="$srcdir"
+
+package() {
+	install -Dm755 nexusq-setup "$pkgdir"/usr/bin/nexusq-setup
+	for f in __init__.py core.py flow.py tui.py gui.py; do
+		install -Dm644 "$f" "$pkgdir"/usr/lib/nexusq-setup/nexusq_setup/"$f"
+	done
+
+	# The first-run wizard on the HDMI console (tty1), and the getty drop-in
+	# that keeps the login prompt off tty1 while it is there.
+	install -Dm644 nexusq-setup-console.service \
+		"$pkgdir"/usr/lib/systemd/system/nexusq-setup-console.service
+	install -Dm755 nexusq-setup-console-hook \
+		"$pkgdir"/usr/libexec/nexusq-setup/console-hook
+	install -Dm644 getty-tty1-nexusq-setup.conf \
+		"$pkgdir"/usr/lib/systemd/system/getty@tty1.service.d/50-nexusq-setup.conf
+	# Enabled like nexusq-mqtt: the wants link covers a live OTA install, the
+	# preset survives the image build's `systemctl preset-all`.
+	install -d "$pkgdir"/usr/lib/systemd/system/multi-user.target.wants
+	ln -sf ../nexusq-setup-console.service \
+		"$pkgdir"/usr/lib/systemd/system/multi-user.target.wants/nexusq-setup-console.service
+	install -Dm644 96-nexusq-setup.preset \
+		"$pkgdir"/usr/lib/systemd/system-preset/96-nexusq-setup.preset
+
+	# The desktop: a menu entry, the first-run autostart (XDG autostart is
+	# what LXQt's session starts; onboard and blueman proved it fires here),
+	# and the desktop icon for homes created from now on. Existing homes get
+	# the icon from the install scripts.
+	install -Dm644 nexusq-setup.desktop "$pkgdir"/usr/share/applications/nexusq-setup.desktop
+	install -Dm644 nexusq-setup-firstrun.desktop \
+		"$pkgdir"/etc/xdg/autostart/nexusq-setup-firstrun.desktop
+	install -Dm755 nexusq-setup.desktop "$pkgdir"/etc/skel/Desktop/nexusq-setup.desktop
+
+	install -Dm644 README.md "$pkgdir"/usr/share/doc/nexusq-setup/README.md
+}
+
+sha512sums="SKIP"

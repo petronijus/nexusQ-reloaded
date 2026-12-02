@@ -27,6 +27,7 @@ nexusq-control
 nexusqd
 nexusq-btagent
 nexusq-setupd
+nexusq-setup
 nexusq-mqtt
 nexusq-alsa-vol
 nexusq-kernel-ota

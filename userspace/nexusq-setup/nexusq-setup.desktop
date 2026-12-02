@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Nexus Q Setup
+GenericName=Setup wizard
+Comment=Set up this Nexus Q: network, name, LED ring, audio output, volume and MQTT
+Exec=nexusq-setup --gui
+Icon=preferences-system
+Terminal=false
+Categories=Settings;System;
+Keywords=nexus;setup;wifi;network;mqtt;

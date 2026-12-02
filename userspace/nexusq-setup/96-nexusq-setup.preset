@@ -1,0 +1,9 @@
+# nexusq-setup enablement (systemd preset), shipped by the package itself like
+# 96-nexusq-mqtt.preset, so an OTA install adopts it without a device-package
+# bump. The image build runs `systemctl preset-all` and 99-default's
+# `disable *` would strip the enable link of a vendor unit.
+#
+# The unit runs only on a fresh Q (ExecCondition: `console-hook fresh`, a file
+# check); on a set-up one it is condition-skipped at boot and tty1 gets its
+# login prompt.
+enable nexusq-setup-console.service

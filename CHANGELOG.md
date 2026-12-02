@@ -6,6 +6,130 @@ All notable changes to Nexus Q Reloaded. Format follows
 
 ## [Unreleased]
 
+### Added — set the Q up from its own screen and keyboard (`nexusq-setup` **r3**, `nexusq-control` **r74**, `nexusq-setupd` **r9**, device **r135**)
+
+GitHub issue #10: until now a Q without the companion app could only be
+configured by typing the JSON protocol into port 45015. `nexusq-setup` is a
+wizard on the Q itself, with two faces:
+
+- **Console:** curses, on the HDMI console with a USB keyboard on an OTG
+  adapter, over ssh, or on the serial console.
+- **Desktop:** a GTK 3 window on the HDMI desktop, with a **Nexus Q Setup**
+  launcher in the menu and on the desktop.
+
+It walks through Wi-Fi (or keeping Ethernet), name, LED ring, output, volume
+and MQTT, and on a set-up Q it doubles as local settings. Run `nexusq-setup`
+in any terminal to start it at any time.
+
+A **fresh** Q is one that has never finished a setup anywhere: the app, the
+console, the desktop or a terminal. On a fresh Q:
+
+- the wizard replaces the tty1 login prompt (`nexusq-setup-console.service`);
+- it opens fullscreen on the desktop (XDG autostart);
+- whichever setup finishes first ends the others.
+
+The setup-done marker `/etc/nexusq/setup.json` lives in the persist store, so a
+flash keeps it.
+
+What changed in each package:
+
+- **nexusq-control r74:** five loopback-only methods (PROTOCOL §17) that reuse
+  `nexusq-setupd`'s own `SetupCore` for Wi-Fi.
+- **nexusq-setupd r9:** writes the marker when the app's setup finishes, closes
+  a Bluetooth setup window once a local setup has finished, and opens none on
+  a set-up Q. This also covers an Ethernet-only Q, which would otherwise stay
+  discoverable and pairable for good.
+- **Units already set up by the app:** recorded as set up the first time
+  anyone asks, so an update never greets them with a first-run wizard. A
+  public unit that was only ever used on Ethernet has no Wi-Fi profile to
+  prove it was set up, so it gets the wizard once after the update. That is
+  intended.
+- **The marker alone never closes the Bluetooth window.** A set-up Q gets no
+  window only while it has a Wi-Fi profile or an Ethernet cable with carrier.
+  Without either, the window opens again at boot, because that is its only way
+  back onto the network.
+- **Wi-Fi changes no longer delete the old network first** (setupd r9, both
+  the app and the local wizard). A new network is joined under a staging
+  profile and replaces the old one only once it is up, so a wrong password
+  leaves the old network in place.
+- **The console unit never slows the boot.** Its condition only reads the
+  marker file; the rest happens after it has started. When the wizard ends,
+  the login prompt comes back on tty1, unless the desktop has taken tty1.
+- **The login prompt waits for the wizard without touching tty1**
+  (`nexusq-setup` r1). r0 kept getty@tty1 away with an `ExecCondition` that
+  asked whether the wizard was running. systemd runs every command of
+  getty@tty1 with getty's `TTYVHangup=yes`, so that question itself hung tty1
+  up and killed the wizard with SIGHUP, about 5 s after boot on a fresh Q
+  (seen on the Prague Q on 2026-12-02 with a virtual keyboard). The getty
+  drop-in is now only a `ConditionPathExists=!` on a flag the console unit
+  creates in `ExecStartPre` and drops in `ExecStopPost`. PID 1 evaluates it
+  without running anything.
+- **Leaving the wizard is not a failed unit; a crash still is**
+  (`nexusq-setup` r2, r3). Quit was exit 1, which left
+  `nexusq-setup-console.service` in `systemctl --failed`. "Left" is now its
+  own exit code 4 and the unit has `SuccessExitStatus=4`, so a Python crash
+  (1) and an unreachable or too-old bridge (3) still fail it.
+- **The desktop and the console wizard never fight over tty1** (r3). The
+  console unit `Conflicts=` and is `Before=` tinydm: starting the desktop
+  stops the wizard first, and systemd's TTY reset on its way out is done
+  before labwc takes tty1. `release-tty` also leaves a queued desktop start
+  alone, and on a set-up Q (no flag) it returns at once instead of calling
+  `systemctl` inside every boot's getty start job.
+
+The desktop face is GTK 3 rather than Qt because Alpine has no PyQt6 for
+armv7, and PySide6 would have added about 300 MB. GTK 3 and PyGObject are on
+the image already.
+
+The OTG keyboard needs no kernel change: our DTS and defconfig already match
+stock's host-on-ID chain (TWL6030 ID interrupt → MUSB, VBUS from the TWL6030
+boost). That was established by audit; it has not been verified on a unit yet.
+`docs/2026-12-01-local-setup-wizard.md`.
+
+### Fixed — the image build after upstream's bin-merge (pmaports pin `34bb06b4`)
+
+The first build of 2026-12-01 stopped in mkinitfs: `stat /sbin/udevd: no such
+file or directory`. The binary repo floats, the pmaports pin did not: upstream
+finished its bin-merge after r134 (postmarketos-base 79 on 2026-11-15,
+systemd "remove split-bin" on 2026-11-23, so `systemd-udevd` 262.2-r3 ships
+`/usr/bin/udevd`). The old pin `11e89dfb` (2026-08-16) does not set
+`supported_bin_merge`, so pmbootstrap 3.11.0 still laid out a split `/usr/sbin`
+and `/sbin/udevd` resolved to nothing. `docker-build.sh` now pins upstream HEAD
+`34bb06b4` (2026-12-01); the chroots built on the old layout had to be deleted
+once. The rootfs is bin-merged (`sbin -> usr/bin`), its python3 is 3.14.10-r1,
+and `verify-rootfs.sh` passes 74/74. Upstream gitlab now redirects to
+`gitlab.nura.eco` (postmarketOS was renamed "Nura").
+
+Units in the field are not stranded by the new layout: they `apk upgrade`
+against the floating edge repo, so upstream's own migration reached them
+before this pin did. The Prague Q, flashed with a split layout, has
+`/usr/sbin -> bin` since an OTA on 2026-11-15, and its `/sbin/init` and
+`/sbin/modprobe` resolve to systemd and kmod. Check the cottage Q the same way
+before its next OTA.
+
+### Added — anonymous MQTT brokers (`nexusq-control` **r74**, `nexusq-mqtt` **r19**, app **1.28.2+72**)
+
+GitHub issue #7. The broker's username and password are now optional, in the
+app's "Connect to MQTT" dialog, in `setMqttConfig` (PROTOCOL §13.2) and in
+`/etc/nexusq/mqtt.json`. Without them the CONNECT carries no credential flag
+at all (an empty user name would still be a user name to the broker); a
+password without a username is refused, as MQTT 3.1.1 refuses it. A device
+older than r74 answers the app's credential-less call with `bad_request`, and
+the app then asks for a system update. A save without a `password` key for the
+username already stored keeps the stored password. The password is never handed
+back, so another phone or the local wizard editing only the host would
+otherwise have logged the Q out of the broker. An explicit empty password
+clears it.
+
+### Fixed — the first sound after a fresh install was far too loud (`nexusq-control` **r74**)
+
+GitHub issue #8. A freshly installed Q has no saved volume, so the speaker
+started at PulseAudio's default of 100 %, and the first connection chime (a
+phone connecting during setup) came out of the 25 W amplifier far too loud. A
+speaker output the volume store has never seen now starts at 30 %
+(`NEXUSQ_FIRST_VOLUME`), and that level is kept for the next flash. It is only
+ever lowered, never raised, and the optical and HDMI outputs are left alone:
+they feed a receiver with its own volume.
+
 ## [2.1.4] — 2026-11-22 — Wi-Fi that brings itself back
 
 OTA-only: `device-google-steelhead` r134 on the v2.1.1 image (kernel

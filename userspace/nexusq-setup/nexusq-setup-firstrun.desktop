@@ -1,0 +1,12 @@
+[Desktop Entry]
+# The first-run wizard on the HDMI desktop: started by the session's XDG
+# autostart, it exits at once on a Q that has been set up anywhere (the app,
+# the console, the desktop, a terminal), so a set-up Q never sees it.
+Type=Application
+Name=Nexus Q first-run setup
+Comment=Starts the setup wizard on a Nexus Q that was never set up
+Exec=nexusq-setup --gui --if-needed --fullscreen --wait 30
+Icon=preferences-system
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true

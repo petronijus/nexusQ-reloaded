@@ -529,10 +529,30 @@ To **re-provision** an already-configured Q (new SSID, moved house), call
 `startSetupMode` over the LAN bridge from the app -- it re-arms setup mode
 without a reflash. Tested + passing 2026-07-15.
 
+### 5c. On the Q itself -- screen + keyboard, or any terminal (nexusq-control r74+)
+
+No phone needed. `nexusq-setup` is the same onboarding as a wizard on the Q:
+Wi-Fi (or keep Ethernet), name, LED ring, output, volume, MQTT (anonymous
+brokers welcome). Details: `userspace/nexusq-setup/README.md`.
+
+- **HDMI console + USB keyboard.** Plug the keyboard into the micro-USB port
+  through an **OTG adapter** (the port switches to host mode; unplugging gives
+  you the USB network back). A **fresh** Q shows the wizard on the HDMI screen
+  instead of the login prompt.
+- **HDMI desktop.** On a fresh Q the wizard opens fullscreen. Later it is
+  **Nexus Q Setup** in the menu (Settings) and on the desktop.
+- **Any terminal** (ssh, USB serial, a terminal on the desktop): run
+  `nexusq-setup`. It always starts the wizard, prefilled with the current
+  settings on a Q that is already set up.
+
+A Q is **fresh** until a setup has finished anywhere: the app, the console, the
+desktop or a terminal. Whichever finishes first ends the others, and the Q
+remembers it across flashes.
+
 ### 5b. Fallback / recovery -- join by hand
 
-Still fully supported, and the only route if you have no phone, no NFC, or a
-dev image that self-provisioned:
+Still fully supported, and handy for a dev image that self-provisioned (the
+wizard in 5c does the same with less typing):
 
 ```bash
 ssh user@172.16.43.1          # 172.16.42.1 on v1.19.0 and older

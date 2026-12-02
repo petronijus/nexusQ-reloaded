@@ -74,6 +74,18 @@ chk_has etc/systemd/system/nq-healthd.service                        "nq-healthd
 chk_has usr/bin/nexusq-control                                       "nexusq-control"
 chk_has usr/bin/nexusq-mqtt                                          "nexusq-mqtt"
 chk_has usr/share/nexusq-control/polaris.ogg                        "connection chime (nexusq-control r59)"
+# the local setup wizard (nexusq-setup r0, issue #10): the command, its first-run
+# console unit and the getty drop-in that keeps tty1 for it, the desktop
+# autostart and launcher
+chk_has usr/bin/nexusq-setup                                         "nexusq-setup (local setup wizard)"
+chk_has usr/lib/nexusq-setup/nexusq_setup/gui.py                     "nexusq-setup's desktop face"
+chk_has usr/libexec/nexusq-setup/console-hook                        "nexusq-setup console hooks"
+chk_has usr/lib/systemd/system/multi-user.target.wants/nexusq-setup-console.service \
+                                                                     "first-run console wizard enabled"
+chk_has "usr/lib/systemd/system/getty@tty1.service.d/50-nexusq-setup.conf" \
+                                                                     "getty@tty1 steps aside for the wizard"
+chk_has etc/xdg/autostart/nexusq-setup-firstrun.desktop              "first-run wizard desktop autostart"
+chk_has usr/share/applications/nexusq-setup.desktop                  "Nexus Q Setup launcher"
 
 say ""
 say "=== 3. idle-power set (device r73, 2026-08-16) ==="
@@ -397,7 +409,8 @@ say "=== 11. everything the app sets lives in the persist store (device r116/r12
 # everything works until the next flash silently resets it.
 for f in etc/nexusq/theme.json etc/nexusq/ring.json etc/nexusq/eq.json \
          etc/nexusq/eq-presets.json etc/nexusq/brightness.json etc/nexusq/scene.json \
-         etc/nexusq/output.json etc/nexusq/volume.json var/lib/nexusq/diagnostics.json; do
+         etc/nexusq/output.json etc/nexusq/volume.json etc/nexusq/setup.json \
+         var/lib/nexusq/diagnostics.json; do
     want="/var/lib/nexusq/persist/settings/$(basename "$f")"
     if [ -L "$MNT/$f" ] && [ "$(readlink "$MNT/$f")" = "$want" ]; then
         ok "/$f -> the store"

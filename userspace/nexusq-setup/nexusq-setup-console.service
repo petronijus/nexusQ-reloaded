@@ -1,0 +1,70 @@
+[Unit]
+Description=Nexus Q first-run setup on the HDMI console
+Documentation=file:///usr/share/doc/nexusq-setup/README.md
+# A fresh Q (no setup finished in the app, on the console, on the desktop or in
+# a terminal) greets whoever looks at its HDMI screen with the setup wizard on
+# tty1, instead of a login prompt nobody has a password for yet. The wizard is
+# a client of nexusq-control on loopback, so it starts after it; asking the
+# bridge (not the file) also records a Q the app set up before the setup
+# marker existed, so such a Q never sees this.
+#
+# getty@tty1 waits for this unit (Before=) and, through its drop-in, skips
+# itself while the flag ExecStartPre creates exists (a ConditionPathExists=,
+# never an ExecCondition there: getty's TTYVHangup= applies to every command of
+# that unit and would kill the wizard); ExecStopPost drops the flag and hands
+# tty1 back to it
+# whichever way the wizard ends -- unless the desktop has taken tty1 meanwhile
+# (tinydm Conflicts= getty@tty1: starting getty would stop the desktop).
+#
+# The start job must stay instant: this unit is in multi-user.target.wants and
+# ordered before getty@tty1, so anything slow here delays the target and the
+# login prompt on EVERY boot. ExecCondition therefore only reads the marker
+# file; asking the bridge (and the migration of a Q set up before the marker
+# existed) happens in ExecStart, after the fork (Type=simple), where
+# `--if-needed` exits at once on a set-up Q.
+After=nexusq-control.service NetworkManager.service systemd-user-sessions.service
+Wants=nexusq-control.service
+Before=getty@tty1.service
+# The desktop takes tty1 (tinydm: TTYPath=/dev/tty1, TTYVHangup=, and
+# Conflicts= getty@tty1). Starting it stops this wizard first, and Before=
+# orders that stop -- with the TTY reset systemd applies to our ExecStopPost and
+# on our way out -- ahead of tinydm touching tty1; without it, the reset landed
+# under a starting labwc. tinydm is never in the boot transaction
+# (setDesktop starts it at run time), so this conflict never makes systemd drop
+# a boot job. On the desktop a fresh Q gets the wizard from XDG autostart.
+Conflicts=tinydm.service
+Before=tinydm.service
+ConditionPathExists=/dev/tty1
+
+[Service]
+Type=simple
+ExecCondition=/usr/libexec/nexusq-setup/console-hook fresh
+ExecStartPre=/usr/libexec/nexusq-setup/console-hook hold-tty
+ExecStart=/usr/bin/nexusq-setup --if-needed --via console --wait 60
+ExecStopPost=-/usr/libexec/nexusq-setup/console-hook release-tty
+# Leaving the wizard (Quit, Esc on the first page, Ctrl-C) is exit 4 and is
+# not a fault: without this the unit sits in `systemctl --failed` and every
+# diag sweep reports it. A crash (Python's 1) and 3 (the bridge unreachable or
+# too old) still fail it.
+SuccessExitStatus=4
+StandardInput=tty-force
+StandardOutput=tty
+StandardError=journal
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+Environment=TERM=linux
+# It only talks to the bridge on loopback and reads the marker: nothing to
+# write but its tty1 flag (in RuntimeDirectory=, writable under
+# ProtectSystem=strict), no capability to keep.
+RuntimeDirectory=nexusq-setup-console
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target
