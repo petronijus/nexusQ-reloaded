@@ -15,6 +15,8 @@
 # Runs on any host with python3: it builds synthetic FDT blobs and packs them
 # with the tool's own `bootimg` command, so no device and no kernel is needed.
 set -uo pipefail
+# `grep -q` would stop reading at the first match, and with pipefail the
+# echo dying of SIGPIPE fails the check under load: grep >/dev/null reads it all.
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 TOOL="$HERE/../../../userspace/nexusq-kernel-ota/nq-kernel-ota"
@@ -89,8 +91,8 @@ echo "=== carry: the apk's first-unit DTB takes on the boot slot's identity ==="
 mkdtb "$T/apk.dtb" $PRAGUE_W $PRAGUE_B; cp "$T/apk.dtb" "$T/apk.orig.dtb"
 out=$(sh "$TOOL" carry-identity "$T/slotA.img" "$T/apk.dtb" 2>&1); rc=$?
 check '[ $rc -eq 0 ]' "exit 0"
-check 'echo "$out" | grep -q "local-mac-address carried over: f8:8f:ca:20:48:e1 -> f8:8f:ca:05:1f:11"' "says what it did to the WiFi MAC"
-check 'echo "$out" | grep -q "local-bd-address carried over: f8:8f:ca:20:49:e5 -> f8:8f:ca:73:ac:9c"' "and to the BT address, in reading order"
+check 'echo "$out" | grep >/dev/null "local-mac-address carried over: f8:8f:ca:20:48:e1 -> f8:8f:ca:05:1f:11"' "says what it did to the WiFi MAC"
+check 'echo "$out" | grep >/dev/null "local-bd-address carried over: f8:8f:ca:20:49:e5 -> f8:8f:ca:73:ac:9c"' "and to the BT address, in reading order"
 check '[ "$(sh "$TOOL" identity "$T/apk.dtb")" = "wifi=f8:8f:ca:05:1f:11 bt=f8:8f:ca:73:ac:9c" ]' "the DTB now reads as the cottage unit"
 # wc -c, not `stat -f %z || stat -c %s`: GNU `stat -f` is --file-system, which
 # prints the filesystem's free-block counts before failing on the BSD format,
@@ -104,24 +106,24 @@ check 'cmp -s <(python3 -c "import sys;d=open(sys.argv[1],\"rb\").read();print(d
 
 echo "=== carry: already identical is a no-op that says so ==="
 out=$(sh "$TOOL" carry-identity "$T/slotA.img" "$T/apk.dtb" 2>&1); rc=$?
-check '[ $rc -eq 0 ] && echo "$out" | grep -q "0 properties patched"' "second run patches nothing"
-check 'echo "$out" | grep -q "local-mac-address already f8:8f:ca:05:1f:11"' "and reports the value it found"
+check '[ $rc -eq 0 ] && echo "$out" | grep >/dev/null "0 properties patched"' "second run patches nothing"
+check 'echo "$out" | grep >/dev/null "local-mac-address already f8:8f:ca:05:1f:11"' "and reports the value it found"
 
 echo "=== carry refuses to guess ==="
 mkdtb "$T/dup.dtb" $PRAGUE_W $PRAGUE_B dup; cp "$T/dup.dtb" "$T/dup.orig.dtb"
 out=$(sh "$TOOL" carry-identity "$T/slotA.img" "$T/dup.dtb" 2>&1); rc=$?
-check '[ $rc -ne 0 ] && echo "$out" | grep -q "expected exactly one 6-byte local-mac-address, found 2"' "two local-mac-address properties: refuses"
+check '[ $rc -ne 0 ] && echo "$out" | grep >/dev/null "expected exactly one 6-byte local-mac-address, found 2"' "two local-mac-address properties: refuses"
 check 'cmp -s "$T/dup.dtb" "$T/dup.orig.dtb"' "and writes nothing"
 mkdtb "$T/nomac.dtb" $PRAGUE_W $PRAGUE_B nomac
 out=$(sh "$TOOL" carry-identity "$T/slotA.img" "$T/nomac.dtb" 2>&1); rc=$?
-check '[ $rc -ne 0 ] && echo "$out" | grep -q "found 0"' "destination without the property: refuses"
+check '[ $rc -ne 0 ] && echo "$out" | grep >/dev/null "found 0"' "destination without the property: refuses"
 mkdtb "$T/src-nomac.dtb" $COTT_W $COTT_B nomac
 mkdtb "$T/dst.dtb" $PRAGUE_W $PRAGUE_B
 out=$(sh "$TOOL" carry-identity "$T/src-nomac.dtb" "$T/dst.dtb" 2>&1); rc=$?
 check '[ $rc -ne 0 ]' "SOURCE without the property: refuses (a legacy slot is not an identity)"
 check '[ "$(sh "$TOOL" identity "$T/src-nomac.dtb")" = "wifi=? bt=f8:8f:ca:73:ac:9c" ]' "identity prints ? for what it cannot find, not a guess"
 out=$(sh "$TOOL" carry-identity "$T/slotA.img" "$T/slotA.img" 2>&1); rc=$?
-check '[ $rc -ne 0 ] && echo "$out" | grep -q "must be a bare .dtb"' "a boot image is not a valid destination"
+check '[ $rc -ne 0 ] && echo "$out" | grep >/dev/null "must be a bare .dtb"' "a boot image is not a valid destination"
 
 echo
 echo "================ $PASS passed, $FAIL failed ================"

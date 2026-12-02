@@ -122,7 +122,7 @@ echo "=== a release flashed onto another unit: its own identity, via the trial s
 slot $GEN_W $GEN_B; echo $COTT_CID > "$T/cid"
 out=$(run personalize --no-boot); rc=$?
 check '[ $rc -eq 0 ]' "exit 0"
-check 'echo "$out" | grep -q "all identity or header id"' "diffcheck passed: the repack is the booted image plus the identity"
+check 'echo "$out" | grep >/dev/null "all identity or header id"' "diffcheck passed: the repack is the booted image plus the identity"
 # Outside the header's 20-byte SHA1 id (bytes 577..608 as cmp counts, which the
 # random test ramdisk makes differ in 19 or 20 of them) exactly the 3+3 changed
 # address bytes may differ -- deterministic, unlike the total.
@@ -136,14 +136,14 @@ check '[ "$(cat "$T/store/identity/radio")" = "$d1" ]' "and it is recorded in th
 echo "=== the unit the generic identity belongs to: nothing happens ==="
 slot $GEN_W $GEN_B; echo $OWNER_CID > "$T/cid"
 out=$(run personalize --no-boot)
-check 'echo "$out" | grep -q "identity ok: $GENERIC"' "reports ok"
+check 'echo "$out" | grep >/dev/null "identity ok: $GENERIC"' "reports ok"
 check '[ ! -f "$T/state/pending" ]' "stages nothing"
 check '[ "$(cat "$T/store/identity/radio")" = "$GENERIC" ]' "records its identity"
 
 echo "=== a unit personalised before this existed (the cottage Q): no rename ==="
 slot f88fca051f11 9cac73ca8ff8; echo $COTT_CID > "$T/cid"
 out=$(run personalize --no-boot)
-check 'echo "$out" | grep -q "identity ok: $COTTAGE"' "keeps the identity its slot carries, not the CID-derived one"
+check 'echo "$out" | grep >/dev/null "identity ok: $COTTAGE"' "keeps the identity its slot carries, not the CID-derived one"
 check '[ "$(cat "$T/store/identity/radio")" = "$COTTAGE" ]' "and records it"
 
 echo "=== a full flash of a unit the store remembers: back to its own ==="
@@ -154,21 +154,21 @@ check '[ "$(sh "$TOOL" identity "$T/slotB")" = "$COTTAGE" ]' "stages the remembe
 echo "=== a trial already pending: waits ==="
 slot $GEN_W $GEN_B; echo $COTT_CID > "$T/cid"; mkdir -p "$T/state"; echo x > "$T/state/pending"
 out=$(run personalize --no-boot)
-check 'echo "$out" | grep -q "a trial boot is pending"' "does not stage over it"
+check 'echo "$out" | grep >/dev/null "a trial boot is pending"' "does not stage over it"
 
 echo "=== autopromote: only when the RUNNING kernel reports the staged identity ==="
 slot $GEN_W $GEN_B; echo $COTT_CID > "$T/cid"; run personalize --no-boot >/dev/null
 dtprop() { printf "$(echo "$2" | sed 's/../\\x&/g')" > "$T/dt/$1"; }
 dtprop wifi/local-mac-address $GEN_W; dtprop bt/local-bd-address $GEN_B      # still the old DTB
 out=$(run autopromote); rc=$?
-check 'echo "$out" | grep -q "the trial slot did NOT boot"' "old identity running: the trial did not boot"
+check 'echo "$out" | grep >/dev/null "the trial slot did NOT boot"' "old identity running: the trial did not boot"
 check '[ -f "$T/state/pending" ] && [ "$(sh "$TOOL" identity "$T/slotA")" = "$GENERIC" ]' "nothing promoted, the marker stays"
 w=$(echo "$d1" | sed 's/.*wifi=\([^ ]*\).*/\1/;s/://g'); b=$(echo "$d1" | sed 's/.*bt=\([^ ]*\).*/\1/;s/://g')
 b_rev=$(echo "$b" | sed 's/\(..\)\(..\)\(..\)\(..\)\(..\)\(..\)/\6\5\4\3\2\1/')
 dtprop wifi/local-mac-address "$w"; dtprop bt/local-bd-address "$b_rev"
 out=$(run autopromote)
-check 'echo "$out" | grep -q "running the staged kernel"' "new identity running: past the gate, on to the health check"
-check 'echo "$out" | grep -q "healthy after 0s — promoting"' "and promoted WITHOUT a network (a fresh unit has none yet)"
+check 'echo "$out" | grep >/dev/null "running the staged kernel"' "new identity running: past the gate, on to the health check"
+check 'echo "$out" | grep >/dev/null "healthy after 0s — promoting"' "and promoted WITHOUT a network (a fresh unit has none yet)"
 check '[ ! -f "$T/state/pending" ] && [ "$(sh "$TOOL" identity "$T/slotA")" = "$d1" ]' "the boot slot now carries the unit's own identity"
 
 echo
