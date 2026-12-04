@@ -21,8 +21,11 @@ what was still open in them is below.
 
 **v2.2.0 released 2026-12-04** (OTA-only on the v2.1.1 image):
 `device-google-steelhead` r138, `nexusq-control` r76, `nexusq-mqtt` r19,
-`nexusq-setupd` r9, `nexusq-setup` r3 (CHANGELOG `[2.2.0]`); app still
-1.28.1+71 (1.28.2+72 is built but not released). The Prague Q took it by a
+`nexusq-setupd` r9, `nexusq-setup` r3 (CHANGELOG `[2.2.0]`); app
+1.28.2+72 on Android (`app-v1.28.2`, offered in-app; 2026-12-04). **iOS is
+behind:** TestFlight's newest is build 59 (1.21.0); VM 108 lacked RAM on
+2026-12-04 (pending 20 GB, ~12.6 GB free on the host), so 1.28.2+72 is not
+uploaded and the app release is not finished. The Prague Q took it by a
 System update on 2026-12-04 (systemd 263, wpa_supplicant 2.12.1; full diag
 clean, `nq-captures/20261204-123113/`). The cottage Q takes it next, the
 order in `PLAN.md`: the Prague Q first, never the cottage Q first.
