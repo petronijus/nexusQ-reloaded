@@ -11,20 +11,31 @@ what was still open in them is below.
 
 ---
 
-## State of the units — 2026-11-15
+## State of the units — 2026-12-04
 
 | | Prague Q (`steelhead`, 192.168.20.246) | Cottage Q (`nexus-q-sumperak`, cottage LAN only) |
 |---|---|---|
-| release | v2.1.2 + its first OTA job (2026-11-15 23:00: 254 packages, apk-tools 3.0.9, systemd 262.2) with control r73, mqtt r18, rootfs-ab r7 by hand; device r133 and librespot 0.8.0-r100 by hand 2026-11-16 18:52 (full diag clean, `nq-captures/20261116-185433/`); device r134 by `apk add` 2026-11-22 14:23; rootfs slot B committed | v2.1.2, upgraded 2026-11-14 from r117 (the upgrade the 600 s timeout cut, then finished by hand) |
+| release | **v2.2.0** by a System update 2026-12-04 (device r138, control r76, systemd 263); before it v2.1.2 + its first OTA job (2026-11-15 23:00: 254 packages, apk-tools 3.0.9, systemd 262.2) with control r73, mqtt r18, rootfs-ab r7 by hand; device r133 and librespot 0.8.0-r100 by hand 2026-11-16 18:52 (full diag clean, `nq-captures/20261116-185433/`); device r134 by `apk add` 2026-11-22 14:23; rootfs slot B committed | v2.1.2, upgraded 2026-11-14 from r117 (the upgrade the 600 s timeout cut, then finished by hand) |
 | kernel | 6.18.48-r33 | not recorded on 2026-11-14 — read `uname -r`; v2.1.x wants r33 through `nq-kernel-ota` |
 | reach | LAN, USB gadget `172.16.43.1`, eth-direct `10.42.0.2` | only from the cottage LAN; the Tailscale hop wants a password not in 1Password |
 
-**v2.1.4 released 2026-11-22** (OTA-only on the v2.1.1 image):
-`device-google-steelhead` r134, the Wi-Fi watchdog's reset-then-reboot ladder
-(CHANGELOG `[2.1.4]`); everything else as in v2.1.3 (`nexusq-control` r73,
-`nexusq-mqtt` r18, `nexusq-rootfs-ab` r7, `librespot` 0.8.0-r100, app
-1.28.1+71). The Prague Q runs it; the cottage Q takes it next, the order in
-`PLAN.md`: the Prague Q first, never the cottage Q first.
+**v2.2.0 released 2026-12-04** (OTA-only on the v2.1.1 image):
+`device-google-steelhead` r138, `nexusq-control` r76, `nexusq-mqtt` r19,
+`nexusq-setupd` r9, `nexusq-setup` r3 (CHANGELOG `[2.2.0]`); app still
+1.28.1+71 (1.28.2+72 is built but not released). The Prague Q took it by a
+System update on 2026-12-04 (systemd 263, wpa_supplicant 2.12.1; full diag
+clean, `nq-captures/20261204-123113/`). The cottage Q takes it next, the
+order in `PLAN.md`: the Prague Q first, never the cottage Q first.
+
+- [ ] **Cottage Q, before its System update:** run `nq-apk-restore --check`
+      and confirm `/usr/sbin -> bin` and `/sbin/init` as on the Prague Q
+      (`docs/2026-12-02-udevadm-lost-in-the-bin-merge.md`). Its update brings
+      systemd 263 and wpa_supplicant 2.12 at once; r137/r138 cover both.
+- [ ] **Prague Q:** the direct cable (`eth-direct`, 10.42.0.2) on r138 is
+      untested; plug a cable in once and confirm the profile comes up.
+- [ ] **USB OTG keyboard:** never plugged in. OTG adapter + keyboard once:
+      `dmesg` for a new low-speed device, VBUS on the connector
+      (`docs/2026-12-01-local-setup-wizard.md`, device verification).
 
 ## Prague Q
 

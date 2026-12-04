@@ -6,6 +6,18 @@ All notable changes to Nexus Q Reloaded. Format follows
 
 ## [Unreleased]
 
+## [2.2.0] — 2026-12-04 — Set up the Q from its own screen, and a quieter first sound
+
+OTA-only on the v2.1.1 image: `device-google-steelhead` r138,
+`nexusq-control` r76, `nexusq-mqtt` r19, `nexusq-setupd` r9 and the new
+`nexusq-setup` r3 (kernel 6.18.48-r33 and every other package as in 2.1.4).
+Tested on the Prague Q by a real System update (systemd 263, wpa_supplicant
+2.12.1) and a full diagnostic sweep (`nq-captures/20261204-123113/`); Wi-Fi
+with the handshake on the host ran 4 h without a disconnect or a watchdog
+repair before the release. Not in this release: the companion app 1.28.2+72
+(anonymous MQTT in the app; the device side ships here) and a hardware check
+of the USB OTG keyboard, which matches stock but has not been plugged in yet.
+
 ### Fixed — the on-board Ethernet is eth0 again after a System update (device **r138**)
 
 systemd 263 (Alpine edge since 2026-12-02) names USB NICs on a platform bus

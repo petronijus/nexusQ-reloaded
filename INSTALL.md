@@ -537,7 +537,8 @@ brokers welcome). Details: `userspace/nexusq-setup/README.md`.
 
 - **HDMI console + USB keyboard.** Plug the keyboard into the micro-USB port
   through an **OTG adapter** (the port switches to host mode; unplugging gives
-  you the USB network back). A **fresh** Q shows the wizard on the HDMI screen
+  you the USB network back; not yet tried with a real keyboard: if it gets no
+  power, use a powered OTG Y-cable). A **fresh** Q shows the wizard on the HDMI screen
   instead of the login prompt.
 - **HDMI desktop.** On a fresh Q the wizard opens fullscreen. Later it is
   **Nexus Q Setup** in the menu (Settings) and on the desktop.

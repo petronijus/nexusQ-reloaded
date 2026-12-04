@@ -1,14 +1,13 @@
 {
   "schema": 1,
-  "draft": true,
   "version": "2.2.0",
-  "date": "2026-12-02",
+  "date": "2026-12-04",
   "headline": "Set up the Q from its own screen, and a quieter first sound",
   "items": [
     {
       "icon": "new",
       "title": "Set up without the app",
-      "text": "With an HDMI screen and a USB keyboard, the Q walks you through Wi-Fi, name, lights, output, volume and MQTT. Or run nexusq-setup."
+      "text": "Run nexusq-setup in any terminal (ssh or the USB serial console) to set Wi-Fi, name, lights, output, volume and MQTT."
     },
     {
       "icon": "sound",
@@ -18,12 +17,17 @@
     {
       "icon": "new",
       "title": "MQTT without a login",
-      "text": "Home Assistant brokers that need no username or password now work: leave both empty."
+      "text": "Brokers without a username or password now work: leave both empty in nexusq-setup, or in the app from 1.28.2."
     },
     {
       "icon": "wifi",
       "title": "Safer Wi-Fi changes",
       "text": "Joining a new network keeps the old one until the new one works, so a mistyped password no longer leaves the Q offline."
+    },
+    {
+      "icon": "fix",
+      "title": "Ready for the December system update",
+      "text": "Wi-Fi, Ethernet and a clean boot survive the system update that brings systemd 263 and wpa_supplicant 2.12."
     }
   ]
 }

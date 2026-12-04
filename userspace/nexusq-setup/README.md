@@ -63,7 +63,10 @@ any time.
 Plug a USB keyboard into the micro-USB port through an OTG adapter. The port
 switches to host mode on the adapter's grounded ID pin, as stock does
 (TWL6030 ID interrupt → MUSB). Unplugging returns it to the USB gadget (network
-and serial console to a PC). See `docs/2026-12-01-local-setup-wizard.md` for
+and serial console to a PC). This path matches stock but has not been tried
+with a real keyboard yet; if the keyboard gets no power, the TWL6030 boost is
+not reaching the connector and a powered OTG Y-cable is needed. See
+`docs/2026-12-01-local-setup-wizard.md` for
 what was verified on the device.
 
 | | Console | Desktop |
