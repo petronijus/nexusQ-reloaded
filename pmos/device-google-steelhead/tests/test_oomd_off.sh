@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # needs: docker  (tools/dev/test-shell.sh runs it in the docker lane, `just test-sh-docker`)
-# Tests for r110: systemd-oomd stays off, on a fresh image AND on a box upgraded
+# Tests for r110: systemd-oomd stays off (and, sharing the container, the
+# r113 resize-rootfs link and the r137 brcmfmac conf), on a fresh image AND on a box upgraded
 # in the field.
 #
 # Why three mechanisms are needed, and so three things are checked:
@@ -145,6 +146,27 @@ echo \"target \$(readlink /etc/systemd/system/sysinit.target.wants/nexusq-resize
 check "exits 0" "$out" "^rc 0$"
 check "no .apk-new left for systemd to trip over" "$(printf '%s' "$out" | grep -c 'apk-new' || true)" "^0$"
 check "the link is the package's" "$out" "^target ../nexusq-resize-rootfs.service$"
+
+echo "=== 8. r137: brcmfmac-no-p2p.conf left as .apk-new is taken (FWSUP off) ==="
+# A hand-edited copy makes apk keep the old file (feature_disable=16) and set the
+# package's aside; without FWSUP off the unit has no Wi-Fi after the reboot.
+out=$(run_case "
+mkdir -p /etc/modprobe.d
+echo 'options brcmfmac feature_disable=16 # edited' > /etc/modprobe.d/brcmfmac-no-p2p.conf
+echo 'options brcmfmac feature_disable=8208' > /etc/modprobe.d/brcmfmac-no-p2p.conf.apk-new
+sh /post; echo \"rc \$?\"
+ls /etc/modprobe.d/
+cat /etc/modprobe.d/brcmfmac-no-p2p.conf")
+check "exits 0" "$out" "^rc 0$"
+check "no .apk-new left" "$(printf '%s' "$out" | grep -c 'apk-new' || true)" "^0$"
+check "the package's value is in place" "$out" "^options brcmfmac feature_disable=8208$"
+out=$(run_case "
+mkdir -p /etc/modprobe.d
+echo 'options brcmfmac feature_disable=8208' > /etc/modprobe.d/brcmfmac-no-p2p.conf
+sh /post; echo \"rc \$?\"
+cat /etc/modprobe.d/brcmfmac-no-p2p.conf")
+check "without .apk-new: exits 0" "$out" "^rc 0$"
+check "without .apk-new: the file is untouched" "$out" "^options brcmfmac feature_disable=8208$"
 
 echo
 echo "================ $PASS passed, $FAIL failed ================"

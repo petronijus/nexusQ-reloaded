@@ -3,7 +3,7 @@
 pkgname=device-google-steelhead
 pkgdesc="Google Nexus Q"
 pkgver=1.0
-pkgrel=136
+pkgrel=137
 url="https://postmarketos.org"
 license="MIT"
 arch="armv7"
@@ -457,10 +457,11 @@ package() {
 	# r90 -> r91 upgrade would delete a device's WiFi profile and root
 	# authorized_keys in the same transaction.
 
-	# Disable brcmfmac P2P: the BCM4330 firmware advertises "p2p" but cannot create
-	# the P2P_DEVICE interface (p2p_disc handshake times out), so wpa_supplicant/NM
-	# spam failed p2p-dev creations + orphaned "event handler failed (72)". The
-	# Nexus Q does not use Wi-Fi Direct. feature_disable=16 = BIT(BRCMF_FEAT_P2P).
+	# brcmfmac firmware features the BCM4330 cannot do, in one feature_disable
+	# value (8208): P2P (advertised, but p2p_disc times out; log spam) and, since
+	# r137, FWSUP -- the in-firmware supplicant, whose 4-way handshake stopped
+	# completing after the 2026-12-02 System update (no Wi-Fi at all); the host
+	# wpa_supplicant runs it instead, as on stock.
 	install -Dm644 "$srcdir"/brcmfmac-no-p2p.conf \
 		"$pkgdir"/etc/modprobe.d/brcmfmac-no-p2p.conf
 

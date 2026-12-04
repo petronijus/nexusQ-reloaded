@@ -61,6 +61,16 @@ if [ -L "$_w.apk-new" ]; then
 	mv -f "$_w.apk-new" "$_w"
 fi
 
+# --- r137+: brcmfmac feature_disable=8208 (FWSUP off) ------------------------
+# Without it a unit on the 2026-12-02 edge (wpa_supplicant 2.12.1) never
+# completes the Wi-Fi handshake. A copy of the file edited by hand would make
+# apk keep it and leave r137's as `.apk-new`, i.e. no Wi-Fi after the reboot.
+# Nothing else may set brcmfmac options, so the package's file wins.
+_b=/etc/modprobe.d/brcmfmac-no-p2p.conf
+if [ -f "$_b.apk-new" ]; then
+	mv -f "$_b.apk-new" "$_b"
+fi
+
 STASH=/var/lib/nexusq/access-migration
 [ -d "$STASH" ] || exit 0
 
