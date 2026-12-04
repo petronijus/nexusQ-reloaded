@@ -1,26 +1,47 @@
 {
   "schema": 1,
-  "version": "2.1.4",
-  "date": "2026-11-22",
-  "headline": "Wi-Fi that brings itself back",
+  "version": "2.2.0",
+  "date": "2026-12-04",
+  "headline": "Set up the Q from its own screen, and a quieter first sound",
   "items": [
     {
+      "icon": "new",
+      "title": "Set up without the app",
+      "text": "Run nexusq-setup in any terminal (ssh or the USB serial console) to set Wi-Fi, name, lights, output, volume and MQTT."
+    },
+    {
+      "icon": "sound",
+      "title": "A gentler first sound",
+      "text": "A freshly installed Q starts its speaker at 30 % instead of full volume, so the setup chime no longer startles."
+    },
+    {
+      "icon": "new",
+      "title": "MQTT without a login",
+      "text": "Brokers without a username or password now work: leave both empty in nexusq-setup, or in the app from 1.28.2."
+    },
+    {
       "icon": "wifi",
-      "title": "Wi-Fi recovers from a stuck chip",
-      "text": "If the Wi-Fi chip stops responding, the Q resets it and is back online in under a minute, and restarts itself if that is not enough."
+      "title": "Safer Wi-Fi changes",
+      "text": "Joining a new network keeps the old one until the new one works, so a mistyped password no longer leaves the Q offline."
+    },
+    {
+      "icon": "fix",
+      "title": "Ready for the December system update",
+      "text": "Wi-Fi, Ethernet and a clean boot survive the system update that brings systemd 263 and wpa_supplicant 2.12."
     }
   ],
   "packages": {
-    "nexusq-control": "0.1.0-r73",
+    "nexusq-control": "0.1.0-r76",
     "nexusqd": "0.1.0-r28",
     "nexusq-btagent": "0.1.0-r8",
-    "nexusq-setupd": "0.1.0-r8",
-    "nexusq-mqtt": "0.1.0-r18",
+    "nexusq-setupd": "0.1.0-r9",
+    "nexusq-setup": "0.1.0-r3",
+    "nexusq-mqtt": "0.1.0-r19",
     "nexusq-alsa-vol": "0.1.0-r1",
     "nexusq-kernel-ota": "0.1.0-r11",
     "nexusq-rootfs-ab": "0.1.0-r7",
-    "device-google-steelhead": "1.0-r134",
-    "device-google-steelhead-nonfree-firmware": "1.0-r134",
+    "device-google-steelhead": "1.0-r138",
+    "device-google-steelhead-nonfree-firmware": "1.0-r138",
     "firmware-google-steelhead": "1-r3",
     "speexdsp": "1.2.1-r100",
     "shairport-sync": "5.5.2-r102",
