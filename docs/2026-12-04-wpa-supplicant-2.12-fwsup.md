@@ -118,10 +118,13 @@ Also from that diag, not fixed here:
 
 ## Open
 
-- Soak on the host-handshake path before publishing: the Prague Q has run with
-  `feature_disable=8208` (live reload) since 2026-12-04 11:14; keep it up past
-  the AP's GTK rekey interval with no watchdog repairs, and run one watchdog
-  `reset` rung (it reloads brcmfmac, which reads modprobe.d).
+- ~~Soak on the host-handshake path~~ — done 2026-12-04: sampled every 10 min
+  for 8 h (48 samples, every one reachable). Since the r138 boot at 12:30,
+  7.2 h with 0 disconnects, 7 group rekeys and 0 watchdog repairs. The one
+  disconnect counted before that was in the r137 boot (11:47) before the
+  reboot.
+- Run one watchdog `reset` rung on r138 (it reloads brcmfmac, which must
+  pick up `feature_disable=8208` from modprobe.d again).
 - Prague Q: install r137 through a real System update, reboot, check that
   `4WAY_HANDSHAKE` is gone from `iw phy` (the parameter is not in sysfs), and
   run the full diag.
