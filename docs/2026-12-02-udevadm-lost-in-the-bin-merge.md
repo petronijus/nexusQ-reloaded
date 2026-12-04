@@ -145,7 +145,14 @@ unit's next System update.
   took 23 s; four fifths of the entries are under `usr/share`, which no alias
   reaches.
 
+- Prague Q, System update on 2026-12-02 (291 packages, job `done`): `udevadm`
+  was not deleted on the real unit, so the trigger had nothing to restore; it
+  ran and printed its summary line. The unit then stayed offline for another
+  reason, wpa_supplicant 2.12: `docs/2026-12-04-wpa-supplicant-2.12-fwsup.md`.
+
 ## Open
+
+- Why the loss reproduced in the chroot and not on the Prague Q.
 
 - Time the trigger on the Q during the first real System update with r136.
   It parses the database and, while the database is stale, opens the cached

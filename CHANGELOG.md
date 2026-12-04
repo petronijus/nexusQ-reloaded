@@ -6,6 +6,24 @@ All notable changes to Nexus Q Reloaded. Format follows
 
 ## [Unreleased]
 
+### Fixed — no Wi-Fi after a System update that brings wpa_supplicant 2.12 (device **r137**)
+
+The System update of 2026-12-02 on the Prague Q upgraded `wpa_supplicant`
+2.11 → 2.12.1 (Alpine edge). After the reboot the Q associated with its access
+point and then failed every connection with `Authentication with <AP> timed
+out` (connect rejected, status 16): it stayed offline, and the Wi-Fi watchdog
+restarted it every ~25 minutes. brcmfmac advertises `4WAY_HANDSHAKE_STA_PSK`
+for the BCM4330 (firmware feature FWSUP), so wpa_supplicant (since 2.7) passes
+the PSK to the firmware, which runs the 4-way handshake. That path worked for
+months and broke with this update; what in it broke the firmware handshake is
+not known yet. `brcmfmac-no-p2p.conf` now disables FWSUP along with P2P
+(`feature_disable=8208`), so the handshake runs in wpa_supplicant on the host,
+as on stock (the stock kernel's bcmdhd has no `sup_wpa`). Reloading brcmfmac
+with that value on the Prague Q connected at once. A unit whose file was
+edited by hand would get the new one as `.apk-new`; the post-upgrade takes it. Test: `tests/test_brcmfmac_options.py` (one
+`feature_disable` value, P2P and FWSUP bits set). Note:
+`docs/2026-12-04-wpa-supplicant-2.12-fwsup.md`.
+
 ### Fixed — a System update would have rebooted the Q into a boot without udev (device **r136**, `nexusq-control` **r76**)
 
 On 2026-12-02 postmarketOS edge moved systemd to 263_rc1. Upgrading
