@@ -1,0 +1,26 @@
+# The on-board LAN9500A (smsc95xx, behind the OMAP's EHCI port 1) keeps the
+# kernel name eth0.
+#
+# systemd 263 (Alpine edge, 2026-12-02) names USB NICs on a platform bus by
+# path: 99-default.link renamed it to enu1 on the first boot after that System
+# update. Everything on the Q expects eth0: the baked NetworkManager profiles
+# eth-lan and eth-direct (interface-name=eth0, so they never attached and the
+# direct cable at 10.42.0.2 was gone), eth-no-auto-default.conf, nq-diag. This
+# file sorts before 99-default.link, and the first matching .link wins.
+#
+# Path: 4a064c00 is the EHCI controller; its platform device is 4a064c00.usb on
+# the 6.18 kernels and 4a064c00.ehci on the 6.12 ones, and apk never updates a
+# unit's kernel, so both must match. usb-0:1:1.0 is port 1, no hub.
+# No MACAddressPolicy: the MAC stays the driver's, as before (a "persistent" MAC
+# would fight the profiles' cloned-mac-address=permanent). The alternative
+# names are 99-default.link's.
+# See docs/2026-12-04-wpa-supplicant-2.12-fwsup.md.
+
+[Match]
+Path=platform-4a064c00.*-usb-0:1:1.0
+Driver=smsc95xx
+
+[Link]
+NamePolicy=
+Name=eth0
+AlternativeNamesPolicy=database onboard slot path
