@@ -84,6 +84,38 @@ The same System update did not reproduce the udevadm loss on the real unit:
 trigger had nothing to restore. It ran and printed its one summary line.
 Why the chroot lost the file and the unit did not is open.
 
+## Found by the diag after r137: Ethernet renamed to enu1 (device r138)
+
+The full diag after the r137 update (capture `nq-captures/20261204-115055/`)
+found `smsc95xx 1-1:1.0 enu1: renamed from eth0` in every boot since the
+2026-12-02 update; the boot of 2026-12-01 kept `eth0`. `udevadm info`:
+`ID_NET_NAME_PATH=enu1`, `ID_NET_LINK_FILE=/usr/lib/systemd/network/99-default.link`
+(`NamePolicy=keep kernel database onboard slot path`); systemd 263 gives a
+USB NIC on a platform bus (`ID_PATH=platform-4a064c00.usb-usb-0:1:1.0`) a path
+name, which 262 did not. The baked profiles name `eth0`, so neither attached.
+
+r138 ships `/usr/lib/systemd/network/10-nexusq-onboard-eth.link`:
+`Path=platform-4a064c00.*-usb-0:1:1.0` and `Driver=smsc95xx`, `NamePolicy=`
+empty and `Name=eth0`. The glob is there because the EHCI platform device is
+`4a064c00.usb` on 6.18 and `4a064c00.ehci` on the 6.12 kernels, and apk never
+updates a unit's kernel. It sorts before `99-default.link`, and the first
+matching file wins. It sets no MAC policy, as before (a `persistent` MAC would
+fight the profiles' `cloned-mac-address=permanent`); the alternative names
+are 99-default.link's.
+
+Live check: with the file in place, `udevadm test-builtin net_setup_link`
+chose it ("using specified Name=eth0"), and after an `smsc95xx` unbind/bind
+udev left the NIC as `eth0` (no `renamed from eth0` line) and NetworkManager
+listed `eth0`. A cable was not plugged in, so the profiles attaching is
+inferred from the name, not observed.
+
+Also from that diag, not fixed here:
+- the watchdog's chip reset unloads brcmfmac while wlan0 is up, which leaves
+  five `bus is down` / `wsec_key error (-5)` / `xmit rejected` lines in the
+  kernel log; take wlan0 down first;
+- wpa_supplicant 2.12.1 logs `bgscan simple: Failed to enable signal strength
+  monitoring` after every connect, although `iw phy` lists `CQM_RSSI_LIST`.
+
 ## Open
 
 - Soak on the host-handshake path before publishing: the Prague Q has run with

@@ -6,6 +6,22 @@ All notable changes to Nexus Q Reloaded. Format follows
 
 ## [Unreleased]
 
+### Fixed — the on-board Ethernet is eth0 again after a System update (device **r138**)
+
+systemd 263 (Alpine edge since 2026-12-02) names USB NICs on a platform bus
+by path, so its `99-default.link` renamed the Q's on-board LAN9500A from
+`eth0` to `enu1` on the first boot after the update. The baked
+NetworkManager profiles `eth-lan` and `eth-direct` and
+`eth-no-auto-default.conf` all name `eth0`: the profiles never attached, the
+direct cable at 10.42.0.2 was gone, and NetworkManager made a runtime
+"Wired connection 1" instead. `10-nexusq-onboard-eth.link` (in
+`/usr/lib/systemd/network`, sorting before `99-default.link`) matches the
+smsc95xx on EHCI port 1 (on the 6.18 and the 6.12 kernels) and keeps the
+name `eth0`. Checked live on the Prague Q: after a driver rebind udev chose
+this file and left the NIC as `eth0`. A unit on r137 needs a reboot for it
+(a `.link` applies when the device appears). Test:
+`tests/test_onboard_eth_name.py`.
+
 ### Fixed — no Wi-Fi after a System update that brings wpa_supplicant 2.12 (device **r137**)
 
 The System update of 2026-12-02 on the Prague Q upgraded `wpa_supplicant`
