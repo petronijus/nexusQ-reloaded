@@ -3,8 +3,8 @@ name: nexusq-ios-release
 description: >
   Build and ship the Nexus Q companion app's iOS half to TestFlight from the
   Proxmox macOS VM (108, server-mac) — the machine that makes an app release
-  possible without the MacBook. Owns the whole dance: the Windows↔macOS VM power
-  swap (they share RAM, only one runs), an idempotent signing bootstrap
+  possible without the MacBook. Owns the whole path: starting the 8 GB macOS VM
+  (after a host-memory check; no other VM is touched), an idempotent signing bootstrap
   (distribution identity, provisioning profile fetched over the App Store Connect
   API, CocoaPods, repo clone), the build launched in the VM's GUI session
   (codesign over plain ssh dies there), the upload with the team ASC API key, and
@@ -31,19 +31,21 @@ depending on one laptop being in the room.
 
 ## 🚨 Hard safety rules — read before touching Proxmox
 
-1. **Windows VM 106 has NVIDIA GPU passthrough. NEVER `qm reset` or `qm reboot`
-   it.** The vfio reset bug can take the whole Proxmox host down — it did on
-   2026-06-05. Only `qm stop` + `qm start`, and only after a graceful attempt.
-2. **106 and 108 share RAM.** Windows is ~32 GB, macOS ~20 GB, the host has 62 GB
-   with other guests already on it. **Exactly one may run.** Confirm the other is
-   `stopped` — read it back from `qm status`, do not assume — before starting either.
+1. **Touch VM 108 and nothing else.** Since 2026-12-04 the build needs no swap:
+   108 runs at 8 GB, and the Windows VM 106 (the Wave build VM, `server-windows`)
+   is not part of this job. Never stop, start or reconfigure 106, 107 or any
+   other guest to make room.
+2. **Check the host's memory before starting 108.** It is 8 GB (measured
+   2026-12-04: an iOS build peaks at ~4.5 GB used + 2 GB compressor, no memory
+   pressure, 242 s). Start it only with **≥ 10 GB `available`** in `free -g` on
+   the host; with less, do not start it: report what holds the memory and let
+   Petr decide. During the build, if the host's free swap drops below ~3 GB,
+   stop the build and shut 108 down.
 3. **The macOS VM has no QEMU guest agent**, so `qm shutdown 108` (ACPI) always
    times out. Stop it over ssh with `sudo shutdown -h now`, then verify with
    `qm status`; `qm stop 108` is the fallback once graceful has been tried.
-4. **Windows was running when you arrived**, in almost every case. That is its
-   idle state and Petr uses it. Put it back at the end unless he says otherwise.
-5. Never take Windows down without the user having asked for this work. Shutting
-   it down is disruptive and is not yours to decide.
+4. **Leave 108 as you found it**: stopped if it was stopped (the normal case),
+   running if it was running or the user asked to keep it up.
 
 ## The machines
 
@@ -51,7 +53,6 @@ depending on one laptop being in the room.
 |---|---|
 | Proxmox host | `root@192.168.20.100` (hostname `pve`), PVE 9.2 |
 | macOS VM | **108**, `petronijus@192.168.20.154` = `server-mac.home.arpa` |
-| Windows VM | **106** (GPU passthrough — see rule 1) |
 | VM software | macOS 26.5, Xcode 26.5, Flutter 3.44.0, CocoaPods — all preinstalled |
 | VM password | 1Password `sudo server-mac` → used to unlock the login keychain |
 
@@ -70,28 +71,22 @@ and pass the values in; `release-ios.sh` accepts them on the environment.
   release must carry the same number. If Android shipped 1.18.1+52, iOS is 52.
 - Check what App Store Connect already has (step 5's script). If the build number
   is already uploaded, stop and say so — ASC rejects duplicates and re-running
-  wastes the VM swap.
+  wastes a VM boot.
 
-## Step 1 — the VM swap
+## Step 1 — start the macOS VM
 
 ```bash
 PVE=root@192.168.20.100
-ssh $PVE 'qm status 106; qm status 108; free -g | head -2'
+ssh $PVE 'qm status 108; free -g | head -2'
 ```
 
-If 108 is already running, skip to step 2. Otherwise, with Windows running:
+If 108 is already running, skip to step 2. Otherwise check `available` (rule 2:
+≥ 10 GB), then:
 
 ```bash
-ssh $PVE 'qm shutdown 106 --timeout 180'
-# poll until it reads "stopped" — do not proceed on a timer
-for i in $(seq 1 40); do ssh $PVE 'qm status 106' | grep -q stopped && break; sleep 5; done
-ssh $PVE 'qm status 106'        # must print: status: stopped
-ssh $PVE 'free -g'              # expect ~35 GB free before starting a 20 GB guest
 ssh $PVE 'qm start 108'         # kvm CPU-feature warnings are normal for this VM
 ```
 
-Windows shuts down fast when it is idle (5 s, measured 2026-09-06); its RAM is
-released a moment later, so read `free` rather than trusting the status alone.
 Then wait for ssh — it came up in **10 s** on 2026-09-06, but allow ~150 s:
 
 ```bash
@@ -157,7 +152,7 @@ ssh $MAC 'bash -lc "
   test -d ~/Documents/Dev/nexusQ-reloaded || git clone https://github.com/petronijus/nexusQ-reloaded.git ~/Documents/Dev/nexusQ-reloaded
   cd ~/Documents/Dev/nexusQ-reloaded && git checkout main && git pull --ff-only
   flutter config --no-enable-swift-package-manager   # this project is CocoaPods-only
-  cd companion/app && flutter pub get && cd ios && pod install"'
+  cd companion/app && flutter pub get && cd ios && LANG=en_US.UTF-8 pod install"'
 ```
 
 The clone is ~71 MB (the desktop's 19 GB working tree is build output, none of it
@@ -189,6 +184,7 @@ ssh $MAC "umask 077; cat > ~/nq_ios_build.sh" <<SCRIPT
 #!/bin/bash
 export PATH="/usr/local/bin:/usr/local/share/flutter/bin:\$PATH"
 export HOME=/Users/petronijus
+export LANG=en_US.UTF-8   # CocoaPods over plain ssh dies on Encoding::CompatibilityError without it
 security unlock-keychain -p '$MAC_PW' "\$HOME/Library/Keychains/login.keychain-db"
 security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k '$MAC_PW' \
   "\$HOME/Library/Keychains/login.keychain-db" >/dev/null 2>&1
@@ -242,7 +238,9 @@ A just-uploaded build takes **5–15 minutes** to appear and turn `VALID`; until
 then it is legitimately absent. Say "uploaded, processing" rather than inventing
 a state, and if the user is waiting, poll a couple of times before reporting.
 `ITSAppUsesNonExemptEncryption=false` is in Info.plist and the internal group
-"Internal" has access to all builds, so a `VALID` build needs no clicking.
+"Druzina" (renamed from "Internal"; an external group has the same name) has access
+to all builds, so a `VALID` build needs no clicking. Query a build's groups with
+`/v1/betaGroups?filter[builds]=<id>`; `/v1/builds/{id}/betaGroups` is 403 for the team key.
 
 ## Step 6 — put the host back
 
@@ -250,17 +248,15 @@ a state, and if the user is waiting, poll a couple of times before reporting.
 op-cache "sudo server-mac" password | ssh $MAC 'sudo -S -p "" shutdown -h now' 2>/dev/null || true
 for i in $(seq 1 18); do ssh $PVE 'qm status 108' | grep -q stopped && break; sleep 5; done
 ssh $PVE 'qm status 108 | grep -q stopped || qm stop 108'    # graceful first, then this
-ssh $PVE 'qm status 108 | grep -q stopped && qm start 106'   # ONLY after 108 is confirmed stopped
 ```
 
-Then confirm 106 is running again. If the user asked you to leave macOS up, say
-that Windows is down and why.
+Skip this if 108 was running when you arrived or the user asked to keep it up.
 
 ## Step 7 — report
 
 State: the version and build number, where it is (uploaded / processing / VALID),
 the Delivery UUID, anything you bootstrapped on the VM that was not there before,
-and the final state of both VMs. If the Android half is not out yet, say that the
+and the final state of VM 108 (and the host's available memory). If the Android half is not out yet, say that the
 release is still half-done by the both-tracks rule.
 
 ## What you do NOT do
@@ -282,3 +278,27 @@ CocoaPods, pods installed, build+upload green on the first attempt
 (`UPLOAD SUCCEEDED`, Delivery UUID `ca293ef3-5e84-4d15-995a-bad1cee3c505`). Before
 this, iOS releases could only be cut on the MacBook. Full account:
 `docs/2026-09-06-the-picker-shows-the-spheres-and-the-theme-that-forgot-itself.md`.
+
+## The guest's trim (2026-12-04) — what was changed, and how to undo it
+
+The macOS VM is used only for Keynote and this build, so on 2026-12-04 it was
+trimmed to fit 8 GB (and its data volume was 98 % full, 1.6 GB free):
+
+- Spotlight off: `sudo mdutil -a -i off` (undo `-i on`).
+- Disabled in `gui/501` (undo `launchctl enable gui/501/<label>`, log in again):
+  `com.google.GoogleUpdater.wake`, `com.google.keystone.agent`,
+  `com.google.keystone.xpcservice`, `com.apple.mediaanalysisd`,
+  `com.apple.photoanalysisd`, `com.apple.Siri.agent`, `com.apple.assistantd`,
+  `com.apple.knowledge-agent`, `com.apple.suggestd`, `com.apple.photolibraryd`,
+  `com.apple.cloudphotod`.
+- `defaults write` (undo `defaults delete`): `com.apple.assistant.support
+  "Assistant Enabled" false`; `com.apple.Siri StatusMenuVisible false`;
+  `com.apple.loginwindow TALLogoutSavesState false`; `NSGlobalDomain
+  NSQuitAlwaysKeepsWindows false`; sudo: CrashReporter
+  `DiagnosticMessagesHistory.plist AutoSubmit false`, `com.apple.SoftwareUpdate
+  AutomaticDownload false`.
+- Deleted regenerable caches (~10 GB): `~/Library/Caches/{go-build,electron,
+  electron-builder,org.swift.swiftpm,puccinialin}`,
+  `/Library/Developer/CoreSimulator/Caches/dyld`. Nothing was uninstalled; Keynote,
+  Xcode, CocoaPods, signing, the clones and the iOS 26.5 simulator runtime stay.
+- Proxmox: `memory: 8192` (was 12288, with Petr's pending 20480 reverted).
