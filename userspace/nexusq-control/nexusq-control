@@ -1819,6 +1819,9 @@ SERVICES = [
     {"id": "airplay", "unit": "shairport-sync.service", "name": "AirPlay", "vendor_on": True},
     {"id": "roon", "unit": "roon.service", "name": "Roon", "vendor_on": False},
     {"id": "usbaudio", "unit": "nexusq-uac2-in.service", "name": "USB Audio", "vendor_on": False},
+    # Music Assistant's own protocol (device r139). Default-on like AirPlay,
+    # since Music Assistant is what it is for.
+    {"id": "sendspin", "unit": "sendspin.service", "name": "Sendspin (Music Assistant)", "vendor_on": True},
 ]
 _SERVICE_BY_ID = {s["id"]: s for s in SERVICES}
 
@@ -2377,6 +2380,13 @@ def diag_is_on(st, now):
 # The binary each launcher finally execs, as /proc/<pid>/comm shows it.
 DIAG_EXE = {"spotify": "librespot", "airplay": "shairport-sync"}
 
+# The services StaleUserServices restarts after an update replaced their
+# binary. sendspin is here but not in DIAG_SERVICES: the bridge has no
+# now-playing for it, so only the PulseAudio-stream check that this restarter
+# makes (and the diagnostics mode does not) can tell that it is playing.
+STALE_SERVICES = DIAG_SERVICES + ("sendspin",)
+STALE_EXE = {**DIAG_EXE, "sendspin": "sendspin-cli"}
+
 
 def _proc_diag(unit, exe):
     """What the RUNNING unit was started with: True (verbose), False, "starting"
@@ -2623,9 +2633,9 @@ class StaleUserServices:
     def step(self):
         """One pass. Returns how long to sleep before the next, or None."""
         waiting = False
-        for sid in DIAG_SERVICES:
+        for sid in STALE_SERVICES:
             unit = _SERVICE_BY_ID[sid]["unit"]
-            if self.stale(unit, DIAG_EXE[sid]) is not True:
+            if self.stale(unit, STALE_EXE[sid]) is not True:
                 continue
             waiting = True
             last = self.restarted_at(unit)

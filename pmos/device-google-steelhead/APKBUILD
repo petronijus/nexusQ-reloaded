@@ -3,7 +3,7 @@
 pkgname=device-google-steelhead
 pkgdesc="Google Nexus Q"
 pkgver=1.0
-pkgrel=138
+pkgrel=139
 url="https://postmarketos.org"
 license="MIT"
 arch="armv7"
@@ -67,6 +67,7 @@ depends="
 	nexusq-sgx-mesa
 	librespot
 	shairport-sync
+	sendspin-cli
 	bubblewrap
 	nexusq-glibc-rt
 	pulseaudio
@@ -160,6 +161,9 @@ source="
 	shairport-nexusq
 	shairport-sync.conf
 	61_airplay.nft
+	sendspin.service
+	sendspin-nexusq
+	63_sendspin.nft
 	roon-nexusq
 	roon.service
 	nexusq-roon-idle.service
@@ -651,6 +655,21 @@ package() {
 	install -Dm644 "$srcdir"/61_airplay.nft \
 		"$pkgdir"/etc/nftables.d/61_airplay.nft
 
+	# Sendspin (sendspin-cli, r139) -- a third PA INPUT, for Music Assistant's own
+	# protocol, wired like the two above: a USER unit in the uid-10000 session,
+	# enabled via default.target.wants, the device name from device.json, and the
+	# volume through nexusq_vol. It listens on 8928/tcp and advertises
+	# _sendspin._tcp through avahi; the server connects in
+	# (docs/2026-12-12-sendspin-player.md).
+	install -Dm755 "$srcdir"/sendspin-nexusq \
+		"$pkgdir"/usr/bin/sendspin-nexusq
+	install -Dm644 "$srcdir"/sendspin.service \
+		"$pkgdir"/usr/lib/systemd/user/sendspin.service
+	ln -sf ../sendspin.service \
+		"$pkgdir"/usr/lib/systemd/user/default.target.wants/sendspin.service
+	install -Dm644 "$srcdir"/63_sendspin.nft \
+		"$pkgdir"/etc/nftables.d/63_sendspin.nft
+
 	# First boot after a flash: split the eMMC into the A/B rootfs slots (r112),
 	# then grow the root ext4, which is pinned at the image's size until then.
 	# Runs once early (sysinit.target) and self-guards.
@@ -904,6 +923,9 @@ SKIP  shairport-sync.service
 SKIP  shairport-nexusq
 SKIP  shairport-sync.conf
 SKIP  61_airplay.nft
+SKIP  sendspin.service
+SKIP  sendspin-nexusq
+SKIP  63_sendspin.nft
 SKIP  roon-nexusq
 SKIP  roon.service
 SKIP  nexusq-roon-idle.service

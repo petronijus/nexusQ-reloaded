@@ -1,0 +1,29 @@
+# sendspin-cli -- Sendspin (Music Assistant) player, a systemd USER unit (runs in
+# the uid-10000 `user` session so it shares that session's PulseAudio).
+# Installed to /usr/lib/systemd/user/ and auto-started via a
+# default.target.wants symlink, like librespot.service and
+# shairport-sync.service. The arguments are in /usr/bin/sendspin-nexusq.
+[Unit]
+Description=sendspin-cli -- Sendspin / Music Assistant (Nexus Q, PulseAudio input)
+Documentation=https://github.com/Sendspin/sendspin-cpp-cli
+# User units only: avahi-daemon is a system unit (see shairport-sync.service).
+After=pulseaudio.service network-online.target
+Wants=pulseaudio.service network-online.target
+# Enabled globally; pin to the appliance user so it never starts in another
+# user's manager and fights for port 8928.
+ConditionUser=10000
+
+[Service]
+ExecStart=/usr/bin/sendspin-nexusq
+Restart=on-failure
+RestartSec=5
+# The seccomp half of upstream's sendspin-cli.user.service hardening.
+NoNewPrivileges=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=default.target

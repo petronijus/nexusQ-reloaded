@@ -1,0 +1,9 @@
+#!/usr/sbin/nft -f
+# Sendspin (sendspin-cli) on the WiFi LAN. The player advertises _sendspin._tcp
+# over mDNS (5353, opened by 60_spotify.nft) and Music Assistant connects in to
+# its WebSocket on 8928 (pinned by --port in /usr/bin/sendspin-nexusq).
+table inet filter {
+	chain input {
+		iifname "wlan*" tcp dport 8928 accept comment "Sendspin player WebSocket (sendspin-cli)"
+	}
+}
