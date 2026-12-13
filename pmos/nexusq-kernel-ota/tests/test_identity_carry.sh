@@ -29,13 +29,15 @@ check() { if eval "$1"; then ok "$2"; else bad "$2"; fi; }
 
 # mkdtb <out> <wifi-hex> <bt-hex-as-stored> [extra]  — a minimal but valid FDT
 # with the two identity properties in different nodes plus a decoy `mac-address`
-# on an ethernet node (smsc95xx uses its own EEPROM; it must never be touched).
+# on an ethernet node (the identity is local-mac-address; mac-address is never touched).
 #   extra=dup     -> a second local-mac-address elsewhere (ambiguous)
 #   extra=nomac   -> no local-mac-address at all
+# [eth-hex]       -> kernel r34+: a local-mac-address on the ethernet node too
 mkdtb() {
 python3 - "$@" <<'EOF'
 import struct, sys
 out, wifi, bt, extra = sys.argv[1], bytes.fromhex(sys.argv[2]), bytes.fromhex(sys.argv[3]), (sys.argv[4] if len(sys.argv) > 4 else "")
+eth = bytes.fromhex(sys.argv[5]) if len(sys.argv) > 5 else None
 strings = bytearray(); soff = {}
 def s(name):
     if name not in soff:
@@ -48,7 +50,9 @@ def end(): st.extend(struct.pack(">I", 2))
 def prop(n, v):
     st.extend(struct.pack(">III", 3, len(v), s(n))); st.extend(v + b"\0" * ((4 - len(v) % 4) % 4))
 begin(""); prop("compatible", b"google,steelhead\0")
-begin("ethernet@1"); prop("mac-address", bytes.fromhex("0200deadbeef")); end()
+begin("ethernet@1"); prop("mac-address", bytes.fromhex("0200deadbeef"))
+if eth: prop("local-mac-address", eth)
+end()
 begin("mmc@0"); begin("wifi@1")
 if extra != "nomac": prop("local-mac-address", wifi)
 prop("status", b"okay\0"); end(); end()
@@ -124,6 +128,47 @@ check '[ $rc -ne 0 ]' "SOURCE without the property: refuses (a legacy slot is no
 check '[ "$(sh "$TOOL" identity "$T/src-nomac.dtb")" = "wifi=? bt=f8:8f:ca:73:ac:9c" ]' "identity prints ? for what it cannot find, not a guess"
 out=$(sh "$TOOL" carry-identity "$T/slotA.img" "$T/slotA.img" 2>&1); rc=$?
 check '[ $rc -ne 0 ] && echo "$out" | grep >/dev/null "must be a bare .dtb"' "a boot image is not a valid destination"
+
+echo "=== the Ethernet MAC (kernel r34+): its own property, told apart by its node ==="
+PRAGUE_E=f88fca203e97; COTT_E=f88fca2039aa
+mkdtb "$T/e-cott.dtb" $COTT_W $COTT_B "" $COTT_E
+check '[ "$(sh "$TOOL" identity "$T/e-cott.dtb")" = "wifi=f8:8f:ca:05:1f:11 bt=f8:8f:ca:73:ac:9c eth=f8:8f:ca:20:39:aa" ]' \
+      "identity reads the ethernet node's MAC as eth, not as a second WiFi MAC"
+mkdtb "$T/e-apk.dtb" $PRAGUE_W $PRAGUE_B "" $PRAGUE_E; cp "$T/e-apk.dtb" "$T/e-apk.orig.dtb"
+out=$(sh "$TOOL" carry-identity "$T/e-cott.dtb" "$T/e-apk.dtb" 2>&1); rc=$?
+check '[ $rc -eq 0 ] && [ "$(sh "$TOOL" identity "$T/e-apk.dtb")" = "wifi=f8:8f:ca:05:1f:11 bt=f8:8f:ca:73:ac:9c eth=f8:8f:ca:20:39:aa" ]' \
+      "carry from an r34 slot moves all three"
+check 'echo "$out" | grep >/dev/null "ethernet local-mac-address carried over: f8:8f:ca:20:3e:97 -> f8:8f:ca:20:39:aa"' "and says so for eth"
+check 'python3 -c "import sys;d=open(sys.argv[1],\"rb\").read();sys.exit(d.find(bytes.fromhex(\"0200deadbeef\"))<0)" "$T/e-apk.dtb"' "the ethernet mac-address decoy is still untouched"
+
+echo "=== the first OTA onto r34: an old slot has no eth, the unit's own value goes in ==="
+cp "$T/e-apk.orig.dtb" "$T/e-apk.dtb"
+out=$(sh "$TOOL" carry-identity "$T/slotA.img" "$T/e-apk.dtb" 2>&1); rc=$?
+check '[ $rc -ne 0 ] && echo "$out" | grep >/dev/null "no ethernet local-mac-address and no value"' \
+      "no value for this unit: refuses rather than hand it the first unit's MAC"
+check 'cmp -s "$T/e-apk.dtb" "$T/e-apk.orig.dtb"' "and writes nothing, not even the radios"
+out=$(sh "$TOOL" carry-identity "$T/slotA.img" "$T/e-apk.dtb" f8:8f:ca:20:39:aa 2>&1); rc=$?
+check '[ $rc -eq 0 ] && [ "$(sh "$TOOL" identity "$T/e-apk.dtb")" = "wifi=f8:8f:ca:05:1f:11 bt=f8:8f:ca:73:ac:9c eth=f8:8f:ca:20:39:aa" ]' \
+      "with the unit's value: the radios carried, eth set"
+check 'echo "$out" | grep >/dev/null "set from this unit"' "and says where eth came from"
+out=$(sh "$TOOL" carry-identity "$T/e-cott.dtb" "$T/e-apk.dtb" f8:8f:ca:00:00:01 2>&1)
+check '[ "$(sh "$TOOL" identity "$T/e-apk.dtb")" = "wifi=f8:8f:ca:05:1f:11 bt=f8:8f:ca:73:ac:9c eth=f8:8f:ca:20:39:aa" ]' \
+      "a slot that has eth wins over the given value (reality against reality)"
+
+echo "=== back to an older kernel: a DTB without eth is fine ==="
+mkdtb "$T/old.dtb" $PRAGUE_W $PRAGUE_B
+out=$(sh "$TOOL" carry-identity "$T/e-cott.dtb" "$T/old.dtb" 2>&1); rc=$?
+check '[ $rc -eq 0 ] && [ "$(sh "$TOOL" identity "$T/old.dtb")" = "wifi=f8:8f:ca:05:1f:11 bt=f8:8f:ca:73:ac:9c" ]' \
+      "radios carried, no eth to write, no error"
+
+echo "=== set: eth is required where the DTB pins one ==="
+# `set` has no subcommand of its own (personalize calls it); take the function.
+eval "$(sed -n '/^fdt_tool() {$/,/^FDTEOF$/p' "$TOOL"; echo '}')"
+cp "$T/e-apk.orig.dtb" "$T/e-set.dtb"
+out=$(fdt_tool set "$T/e-set.dtb" f8:8f:ca:05:1f:11 f8:8f:ca:73:ac:9c 2>&1); rc=$?
+check '[ $rc -ne 0 ] && cmp -s "$T/e-set.dtb" "$T/e-apk.orig.dtb"' "missing eth: refuses and writes nothing"
+fdt_tool set "$T/e-set.dtb" f8:8f:ca:05:1f:11 f8:8f:ca:73:ac:9c f8:8f:ca:20:39:aa >/dev/null 2>&1
+check '[ "$(sh "$TOOL" identity "$T/e-set.dtb")" = "wifi=f8:8f:ca:05:1f:11 bt=f8:8f:ca:73:ac:9c eth=f8:8f:ca:20:39:aa" ]' "with eth: all three written"
 
 echo
 echo "================ $PASS passed, $FAIL failed ================"

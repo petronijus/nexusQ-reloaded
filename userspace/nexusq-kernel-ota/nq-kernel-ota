@@ -45,7 +45,11 @@ SAR_ADDR=0x4A326A0C               # reboot-reason string, read by stock u-boot
 DT_ROOT=${NQ_KOTA_DT_ROOT:-/sys/firmware/devicetree/base}
 PERSIST_MNT=${NQ_KOTA_PERSIST_MNT:-/var/lib/nexusq/persist}
 IDENTITY_RECORD=${NQ_KOTA_IDENTITY_RECORD:-$PERSIST_MNT/identity/radio}
+IDENTITY_ETH_RECORD=${NQ_KOTA_IDENTITY_ETH_RECORD:-$PERSIST_MNT/identity/eth}
 EMMC_CID=${NQ_KOTA_CID:-/sys/block/mmcblk0/device/cid}
+# The unit's factory data (stock U-Boot put it on the cmdline): "Info", a LE
+# count, then name=value lines. Read only; nothing here ever writes it.
+DEVICE_INFO=${NQ_KOTA_DEVICE_INFO:-/dev/disk/by-partlabel/device_info}
 MODULES_DIR=${NQ_KOTA_MODULES_DIR:-/lib/modules}            # overridable for tests only
 APK_DB=${NQ_KOTA_APK_DB:-/lib/apk/db/installed}             # overridable for tests only
 RELEASE_CACHE="$STATE_DIR/image-releases"   # "<md5 of the image> <kernel release>"
@@ -149,14 +153,32 @@ PACKEOF
 # Prague box on both radios (docs/2026-09-05-*). So `stage-apk` carries the
 # booting slot's values onto the new DTB -- reality against reality, exactly as
 # it already does for the initramfs. A byte patch, never a re-serialisation: the
-# blob's length and layout stay identical, only 12 payload bytes move.
+# blob's length and layout stay identical, only the identity payload moves.
+#
+# Since kernel r34 (2026-12-13) the DTB also pins the Ethernet MAC
+# (`local-mac-address` on `ethernet@1`, patch 0082): the board has no EEPROM,
+# so without it eth0 got a random MAC on every boot. It is the same property
+# name as the WiFi MAC, so a property is told apart by its node: the one on the
+# ethernet node is `eth`, any other `local-mac-address` is a WiFi candidate
+# (two of those is still ambiguous and refused). A DTB from before r34 has no
+# Ethernet MAC at all; every mode treats `eth` as absent there, never as an
+# error, so the older kernels keep working exactly as before.
 fdt_tool() {
     python3 - "$@" <<'FDTEOF'
 import struct, sys
 
-# (property name, stored reversed?) -- the BD address is little-endian in the DT.
-PROPS = (("local-mac-address", False), ("local-bd-address", True))
-LABEL = {"local-mac-address": "wifi", "local-bd-address": "bt"}
+def base(path):
+    """The node's own name without its unit address: ".../ethernet@1" -> "ethernet"."""
+    return path.rsplit("/", 1)[-1].split("@", 1)[0]
+
+# (label, property, stored reversed?, which nodes, required?) -- the BD address
+# is little-endian in the DT; an Ethernet MAC only exists in DTBs from r34 on.
+SPECS = (
+    ("wifi", "local-mac-address", False, lambda p: base(p) != "ethernet", True),
+    ("bt", "local-bd-address", True, lambda p: True, True),
+    ("eth", "local-mac-address", False, lambda p: base(p) == "ethernet", False),
+)
+NAME = {"wifi": "local-mac-address", "bt": "local-bd-address", "eth": "ethernet local-mac-address"}
 
 def load(path):
     """Return (bytes, offset-of-FDT, totalsize) for a boot image, a boot
@@ -209,34 +231,66 @@ def props(data, base):
 def fmt(b, rev):
     return ":".join("%02x" % x for x in (b[::-1] if rev else b))
 
-def one(pr, name, what):
-    hits = [h for h in pr.get(name, []) if h[2] == 6]
-    if len(hits) != 1:
-        sys.exit("%s: expected exactly one 6-byte %s, found %d" % (what, name, len(hits)))
-    return hits[0]
+def hits(pr, spec):
+    label, prop, rev, where, req = spec
+    return [h for h in pr.get(prop, []) if h[2] == 6 and where(h[0])]
+
+def one(pr, spec, what):
+    found = hits(pr, spec)
+    if len(found) != 1:
+        sys.exit("%s: expected exactly one 6-byte %s, found %d" % (what, NAME[spec[0]], len(found)))
+    return found[0]
+
+def shown(spec, found, d):
+    """label=value, label=? when ambiguous or missing; None for an absent
+    optional property (a DTB from before it existed)."""
+    if not found and not spec[4]:
+        return None
+    if len(found) != 1:
+        return "%s=?" % spec[0]
+    return "%s=%s" % (spec[0], fmt(d[found[0][1]:found[0][1] + 6], spec[2]))
+
+def mac(text, what):
+    v = bytes.fromhex(text.replace(":", ""))
+    if len(v) != 6:
+        sys.exit("%s: %s is not a 6-byte address" % (what, text))
+    return v
 
 mode = sys.argv[1]
 if mode == "identity":
     d, b, t = load(sys.argv[2]); pr = props(d, b)
-    out = []
-    for name, rev in PROPS:
-        hits = [h for h in pr.get(name, []) if h[2] == 6]
-        out.append("%s=%s" % (LABEL[name], fmt(d[hits[0][1]:hits[0][1] + 6], rev) if len(hits) == 1 else "?"))
-    print(" ".join(out))
+    out = [shown(spec, hits(pr, spec), d) for spec in SPECS]
+    print(" ".join(x for x in out if x))
 elif mode == "carry":
+    # carry <src> <dst.dtb> [eth]: <eth> is this unit's Ethernet MAC for a
+    # destination that pins one while the source does not (the first kernel
+    # OTA from before r34). Without it that case refuses: the apk's value is
+    # the first unit's, and taking it would give two units one MAC.
     src, dst = sys.argv[2], sys.argv[3]
+    eth = sys.argv[4] if len(sys.argv) > 4 and sys.argv[4] else None
     sd, sb, st = load(src); sp = props(sd, sb)
     dd, db, dt = load(dst); dp = props(dd, db)
     if dd[:8] == b"ANDROID!":
         sys.exit("carry: the destination must be a bare .dtb, not a boot image")
-    dd = bytearray(dd); changed = 0
-    for name, rev in PROPS:
-        _, so, _ = one(sp, name, src); _, do, _ = one(dp, name, dst)
-        sv, dv = sd[so:so + 6], bytes(dd[do:do + 6])
+    dd = bytearray(dd); changed = 0; work = []
+    for spec in SPECS:
+        label, prop, rev, where, req = spec
+        if not req and not hits(dp, spec):
+            print("nq-kernel-ota: the new DTB has no %s; nothing to carry" % NAME[label]); continue
+        _, do, _ = one(dp, spec, dst)
+        if req or hits(sp, spec):
+            _, so, _ = one(sp, spec, src); sv = sd[so:so + 6]; how = "carried over"
+        elif eth:
+            sv = mac(eth, "carry"); how = "set from this unit's own record"
+        else:
+            sys.exit("carry: %s has no %s and no value for this unit was given" % (src, NAME[label]))
+        work.append((label, rev, do, sv, how))
+    for label, rev, do, sv, how in work:
+        dv = bytes(dd[do:do + 6])
         if sv == dv:
-            print("nq-kernel-ota: %s already %s" % (name, fmt(sv, rev))); continue
+            print("nq-kernel-ota: %s already %s" % (NAME[label], fmt(sv, rev))); continue
         dd[do:do + 6] = sv; changed += 1
-        print("nq-kernel-ota: %s carried over: %s -> %s" % (name, fmt(dv, rev), fmt(sv, rev)))
+        print("nq-kernel-ota: %s %s: %s -> %s" % (NAME[label], how, fmt(dv, rev), fmt(sv, rev)))
     if changed:
         open(dst, "wb").write(dd)
     print("nq-kernel-ota: identity carry-over: %d propert%s patched" % (changed, "y" if changed == 1 else "ies"))
@@ -252,23 +306,31 @@ elif mode == "split":
     open(ok_, "wb").write(d[ps:b]); open(od, "wb").write(d[b:b + t])
     open(oc, "wb").write(d[64:576].split(b"\0", 1)[0])
 elif mode == "set":
-    # set <bare dtb> <wifi aa:bb:..> <bt aa:bb:..>: write this identity.
-    dst, want = sys.argv[2], {"local-mac-address": sys.argv[3], "local-bd-address": sys.argv[4]}
+    # set <bare dtb> <wifi aa:bb:..> <bt aa:bb:..> [eth aa:bb:..]: write this
+    # identity. <eth> is required when the DTB pins an Ethernet MAC and
+    # ignored when it does not (a DTB from before r34).
+    dst = sys.argv[2]
+    want = {"wifi": sys.argv[3], "bt": sys.argv[4], "eth": sys.argv[5] if len(sys.argv) > 5 and sys.argv[5] else None}
     dd, db, dt = load(dst)
     if dd[:8] == b"ANDROID!":
         sys.exit("set: the destination must be a bare .dtb, not a boot image")
-    dp = props(dd, db); dd = bytearray(dd)
-    for name, rev in PROPS:
-        _, do, _ = one(dp, name, dst)
-        v = bytes.fromhex(want[name].replace(":", ""))
-        if len(v) != 6:
-            sys.exit("set: %s is not a 6-byte address" % want[name])
-        dd[do:do + 6] = v[::-1] if rev else v
-        print("nq-kernel-ota: %s -> %s" % (name, want[name].lower()))
+    dp = props(dd, db); dd = bytearray(dd); work = []
+    for spec in SPECS:
+        label, prop, rev, where, req = spec
+        if not req and not hits(dp, spec):
+            continue
+        _, do, _ = one(dp, spec, dst)
+        if want[label] is None:
+            sys.exit("set: %s pins a %s but no value was given" % (dst, NAME[label]))
+        v = mac(want[label], "set")
+        work.append((label, do, v[::-1] if rev else v))
+    for label, do, v in work:
+        dd[do:do + 6] = v
+        print("nq-kernel-ota: %s -> %s" % (NAME[label], want[label].lower()))
     open(dst, "wb").write(dd)
 elif mode == "diffcheck":
     # diffcheck <proven image|partition> <new image>: the new image may differ
-    # from the proven one ONLY in the two identity payloads and the header's
+    # from the proven one ONLY in the identity payloads and the header's
     # SHA1 id -- anything else means the repack is not the image that booted.
     a, _, _ = load(sys.argv[2]); bimg, bb, bt = load(sys.argv[3])
     ks, ka, rs, ra, ss, sa, tags, ps = struct.unpack_from("<8I", bimg, 8)
@@ -276,8 +338,11 @@ elif mode == "diffcheck":
     if len(a) < n or a[n:].strip(b"\0"):
         sys.exit("diffcheck: the proven image is not the new one's length (plus padding)")
     allowed = set(range(576, 608))                 # the header's id field
-    for name, rev in PROPS:
-        _, off, _ = one(props(bimg, bb), name, sys.argv[3])
+    bp = props(bimg, bb)
+    for spec in SPECS:
+        if not spec[4] and not hits(bp, spec):
+            continue
+        _, off, _ = one(bp, spec, sys.argv[3])
         allowed.update(range(off, off + 6))
     diff = [i for i in range(n) if a[i] != bimg[i]]
     bad = [i for i in diff if i not in allowed]
@@ -289,25 +354,33 @@ elif mode == "running":
     import os
     found = {}
     for root, dirs, files in os.walk(sys.argv[2]):
-        for name, rev in PROPS:
-            if name in files:
-                v = open(os.path.join(root, name), "rb").read()
+        for spec in SPECS:
+            label, prop, rev, where, req = spec
+            if prop in files and where(root):
+                v = open(os.path.join(root, prop), "rb").read()
                 if len(v) == 6:
-                    found.setdefault(name, []).append(fmt(v, rev))
-    print(" ".join("%s=%s" % (LABEL[n], found[n][0] if len(found.get(n, [])) == 1 else "?") for n, _ in PROPS))
+                    found.setdefault(label, []).append(fmt(v, rev))
+    out = []
+    for label, prop, rev, where, req in SPECS:
+        f = found.get(label, [])
+        if f or req:
+            out.append("%s=%s" % (label, f[0] if len(f) == 1 else "?"))
+    print(" ".join(out))
 else:
     sys.exit("fdt_tool: unknown mode %s" % mode)
 FDTEOF
 }
 
-# "wifi=aa:bb:.. bt=aa:bb:.." for a boot image, a boot partition, or a .dtb.
+# "wifi=aa:bb:.. bt=aa:bb:.. [eth=aa:bb:..]" for a boot image, a boot partition, or a .dtb.
 identity_of() { fdt_tool identity "${1:?usage: nq-kernel-ota identity <image|partition|dtb>}"; }
 
 # Patch the identity found in $1 (image/partition/dtb) into the bare DTB $2.
 # Refuses when either side does not hold exactly one 6-byte property of each
 # kind -- a guess here would rename a unit just as surely as doing nothing.
+# $3 is this unit's Ethernet MAC, used only when $2 pins one and $1 does not
+# (the first kernel OTA from a kernel before r34).
 carry_identity() {
-    fdt_tool carry "${1:?usage: nq-kernel-ota carry-identity <src image|partition|dtb> <dst.dtb>}" "${2:?}"
+    fdt_tool carry "${1:?usage: nq-kernel-ota carry-identity <src image|partition|dtb> <dst.dtb> [eth]}" "${2:?}" "${3:-}"
 }
 
 # Pull the ramdisk section out of an Android boot image (or straight off a boot
@@ -427,7 +500,7 @@ cmd_stage_apk() {
     if [ "${NQ_KOTA_NO_IDENTITY:-0}" = "1" ]; then
         log "NQ_KOTA_NO_IDENTITY=1 -- NOT carrying the boot slot's identity over"
     else
-        carry_identity "$BOOT_SLOT" "$_dtb" \
+        carry_identity "$BOOT_SLOT" "$_dtb" "$(unit_eth)" \
             || { rm -rf "$_tmp"; die "could not carry this unit's identity onto the new DTB -- refusing to stage a kernel that would rename it (NQ_KOTA_NO_IDENTITY=1 overrides)"; }
     fi
 
@@ -492,7 +565,7 @@ health_ok() {
     [ "$(systemctl is-active nexusq-control)" = active ] || return 1
     [ "$(systemctl is-active nq-healthd)" = active ] || return 1
     # An identity trial (personalize) runs the SAME kernel and ramdisk as the
-    # boot slot, 12 address bytes apart, and the gate above it has already
+    # boot slot, only its address bytes apart, and the gate above it has already
     # proven the new DTB is the one running. Reachability is not in question --
     # and a freshly flashed unit, which is exactly who gets an identity trial,
     # has no network yet: it is set up AFTER its first boot. Requiring a route
@@ -590,7 +663,7 @@ usage: nq-kernel-ota <command>
   stage <boot.img>   write the image to the TRIAL slot and verify it read-back
   stage-apk <apk>    unpack a kernel apk, install its modules beside the running
                      kernel's, pack a boot image carrying the boot slot's initramfs
-                     AND this unit's WiFi/BT identity, and stage it
+                     AND this unit's WiFi/BT/Ethernet identity, and stage it
   stage-latest       fetch the kernel apk from the OTA repo and stage-apk it
   try                arm the trial boot and reboot into it  (INTERACTIVE ONLY)
   promote            copy the trial slot into the boot slot and clear the marker
@@ -605,14 +678,16 @@ usage: nq-kernel-ota <command>
   reason [value]     read (or set) the u-boot reboot reason in SAR RAM
   restore            put the boot slot back from the pre-update backup
 
-  identity [what]    the WiFi MAC / BT address held in a boot image, partition or
-                     .dtb (default: the boot slot)
-  carry-identity <src> <dst.dtb>
+  identity [what]    the WiFi MAC / BT address / Ethernet MAC held in a boot image,
+                     partition or .dtb (default: the boot slot)
+  carry-identity <src> <dst.dtb> [eth]
                      byte-patch the identity found in <src> into a bare DTB; this
                      is what stage-apk does with the boot slot before packing
+                     (eth: this unit's Ethernet MAC, when <src> has none)
   personalize [--no-boot]
                      make the boot slot carry THIS unit's identity (persist-store
-                     record, else derived from the eMMC CID) and record it;
+                     record, else derived from the eMMC CID; the Ethernet MAC
+                     from the factory device_info partition) and record it;
                      repacks and trial-boots only when the slot says otherwise
 
   rescue <img>       boot a maintenance image (rootfs left UNMOUNTED) out of the
@@ -626,6 +701,7 @@ cmd_status() {
     log "reboot reason  '$(sar read)'"
     log "identity       slot A: $(identity_of "$BOOT_SLOT" 2>/dev/null || echo '?')   slot B: $(identity_of "$TRIAL_SLOT" 2>/dev/null || echo '?')"
     log "identity rec.  $(head -n1 "$IDENTITY_RECORD" 2>/dev/null || echo 'none in the persist store yet')"
+    log "ethernet rec.  $(head -n1 "$IDENTITY_ETH_RECORD" 2>/dev/null || echo 'none in the persist store yet')"
     if [ -f "$PENDING" ]; then
         log "PENDING trial boot: $(cat "$PENDING")"
     else
@@ -753,6 +829,7 @@ EOF
 #   autopromote gate promotes it only when the RUNNING kernel reports the new
 #   identity, i.e. only when the new DTB is what actually booted.
 IDENTITY_GENERIC="wifi=f8:8f:ca:20:48:e1 bt=f8:8f:ca:20:49:e5"
+IDENTITY_GENERIC_ETH=f8:8f:ca:20:3e:97                 # patch 0082, the Prague Q's
 IDENTITY_OWNER_CID=1501004d414734464125ef8120a7ce45   # the Prague Q's eMMC
 
 # TESTABLE:derive_identity
@@ -765,15 +842,94 @@ derive_identity() {
         "$(echo "$_b" | cut -c1-2)" "$(echo "$_b" | cut -c3-4)" "$(echo "$_b" | cut -c5-6)"
 }
 
+# The Ethernet MAC (kernel r34, patch 0082) has a better source than the rules
+# above: the unit's own factory value, in its device_info partition, exactly
+# what stock's U-Boot handed smsc95xx. So eth is, in this order: its record
+# (identity/eth), else device_info's smsc95xx.mac_addr, else the slot's when it
+# is the unit's own, else derived from the CID. WiFi and BT keep their rules:
+# device_info has those too, but a
+# unit's recorded radio identity is what its MQTT node, its Home Assistant
+# entities and its Bluetooth bonds are keyed on, and replacing it would rename
+# the unit.
+
+# TESTABLE:device_info_eth
+# device_info_eth <partition or file>: the factory Ethernet MAC, or nothing.
+device_info_eth() {
+    python3 - "$1" <<'DIEOF' 2>/dev/null
+import re, struct, sys
+try:
+    with open(sys.argv[1], "rb") as f:
+        d = f.read(4096)
+except OSError:
+    sys.exit(0)
+if d[:4] != b"Info":
+    sys.exit(0)
+n = struct.unpack_from("<I", d, 4)[0]
+if n > 32:                                   # stock's own bound
+    sys.exit(0)
+for line in d[8:].split(b"\0", 1)[0].split(b"\n")[:n]:
+    k, _, v = line.decode("ascii", "replace").partition("=")
+    v = v.strip().lower()
+    # a unicast, non-zero 6-byte MAC or nothing: a bad value must not become an identity
+    if k == "smsc95xx.mac_addr" and re.fullmatch(r"([0-9a-f]{2}:){5}[0-9a-f]{2}", v) \
+            and not int(v[:2], 16) & 1 and v != "00:00:00:00:00:00":
+        print(v)
+DIEOF
+}
+
+# TESTABLE:derive_eth
+# derive_eth <eMMC CID>: f8:8f:ca:xx:xx:xx, the same recipe as derive_identity.
+derive_eth() {
+    _e=$(printf '%s' "nexusq/eth/emmc-cid/$1" | sha256sum | cut -c1-6)
+    printf 'f8:8f:ca:%s:%s:%s\n' "$(echo "$_e" | cut -c1-2)" "$(echo "$_e" | cut -c3-4)" "$(echo "$_e" | cut -c5-6)"
+}
+
+# TESTABLE:strip_eth
+# strip_eth <identity>: the radios alone ("wifi=.. bt=..").
+strip_eth() { echo "$1" | sed 's/ *eth=[^ ]*//'; }
+
 # TESTABLE:wanted_identity
-# wanted_identity <record or ""> <boot slot identity> <eMMC CID>: the rules above.
+# wanted_identity <record or ""> <boot slot identity> <eMMC CID>: the radio
+# rules above, "wifi=.. bt=..". Unchanged since r8 on purpose: the record's
+# first line is shared with every older nq-kernel-ota a rootfs fallback or an
+# older image can bring back, and they take it verbatim as the identity.
 wanted_identity() {
     if [ -n "$1" ]; then echo "$1"; return; fi
-    case "$2" in *"?"*) ;; *)
-        if [ "$2" != "$IDENTITY_GENERIC" ]; then echo "$2"; return; fi
-        if [ "$3" = "$IDENTITY_OWNER_CID" ]; then echo "$2"; return; fi ;;
+    _s=$(strip_eth "$2")
+    case "$_s" in *"?"*) ;; *)
+        if [ "$_s" != "$IDENTITY_GENERIC" ]; then echo "$_s"; return; fi
+        if [ "$3" = "$IDENTITY_OWNER_CID" ]; then echo "$_s"; return; fi ;;
     esac
     derive_identity "$3"
+}
+
+# TESTABLE:wanted_eth
+# wanted_eth <eth record or ""> <boot slot identity> <eMMC CID> <factory eth or "">:
+# "<mac> <where from>". The record, else the factory device_info, else what the
+# slot carries if that is not the apk's (the Prague Q's) or this IS the Prague Q,
+# else derived from the CID -- the radios' rules with the factory value first.
+wanted_eth() {
+    if [ -n "$1" ]; then echo "$1 record"; return; fi
+    if [ -n "$4" ]; then echo "$4 device_info"; return; fi
+    case "$2" in *eth=*)
+        _se=$(echo "$2" | sed 's/.*eth=\([^ ]*\).*/\1/')
+        case "$_se" in *"?"*) ;; *)
+            if [ "$_se" != "$IDENTITY_GENERIC_ETH" ] || [ "$3" = "$IDENTITY_OWNER_CID" ]; then
+                echo "$_se boot-slot"; return
+            fi ;;
+        esac ;;
+    esac
+    echo "$(derive_eth "$3") derived"
+}
+
+# TESTABLE:unit_eth
+# unit_eth: this unit's Ethernet MAC for a kernel OTA's carry-over.
+unit_eth() {
+    _er=""; [ -s "$IDENTITY_ETH_RECORD" ] && _er=$(head -n1 "$IDENTITY_ETH_RECORD")
+    _c=$(cat "$EMMC_CID" 2>/dev/null || true)
+    _ue=$(wanted_eth "$_er" "$(identity_of "$BOOT_SLOT" 2>/dev/null)" "$_c" "$(device_info_eth "$DEVICE_INFO")")
+    log "this unit's Ethernet MAC: $_ue" >&2
+    echo "${_ue%% *}"
 }
 
 cmd_personalize() {
@@ -787,34 +943,52 @@ cmd_personalize() {
     _rec=""; [ -s "$IDENTITY_RECORD" ] && _rec=$(head -n1 "$IDENTITY_RECORD")
     _cid=$(cat "$EMMC_CID" 2>/dev/null || true)
     [ -n "$_rec" ] || [ -n "$_cid" ] || die "no identity record and no eMMC CID to derive one from"
-    _want=$(wanted_identity "$_rec" "$_have" "$_cid")
+    _radios=$(wanted_identity "$_rec" "$_have" "$_cid")
+    _erec=""; [ -s "$IDENTITY_ETH_RECORD" ] && _erec=$(head -n1 "$IDENTITY_ETH_RECORD")
+    _we=$(wanted_eth "$_erec" "$_have" "$_cid" "$(device_info_eth "$DEVICE_INFO")")
+    _eth=${_we%% *}
+    log "Ethernet MAC $_eth (from the ${_we#* })"
+    _want="$_radios eth=$_eth"
 
-    if [ -z "$_rec" ]; then
+    # Two records: the radios' (its first line exactly as r8-r11 write and
+    # read it) and the Ethernet MAC's in a file of its own, so an older
+    # nq-kernel-ota never sees an identity it cannot hold.
+    if [ -z "$_rec" ] || [ -z "$_erec" ]; then
         if mountpoint -q "$PERSIST_MNT" 2>/dev/null; then
             mkdir -p "$(dirname "$IDENTITY_RECORD")"
-            printf '%s\n' "$_want" > "$IDENTITY_RECORD.tmp" && mv "$IDENTITY_RECORD.tmp" "$IDENTITY_RECORD"
-            log "identity recorded in the persist store: $_want"
+            if [ -z "$_rec" ]; then
+                printf '%s\n' "$_radios" > "$IDENTITY_RECORD.tmp" && mv "$IDENTITY_RECORD.tmp" "$IDENTITY_RECORD"
+                log "identity recorded in the persist store: $_radios"
+            fi
+            if [ -z "$_erec" ]; then
+                printf '%s\n' "$_eth" > "$IDENTITY_ETH_RECORD.tmp" && mv "$IDENTITY_ETH_RECORD.tmp" "$IDENTITY_ETH_RECORD"
+                log "Ethernet MAC recorded in the persist store: $_eth"
+            fi
         else
             log "the persist store is not mounted; the identity is not recorded this boot"
         fi
     fi
-    if [ "$_want" = "$_have" ]; then
+    # A kernel from before r34 has no Ethernet MAC in its DTB: compare and
+    # write only what the slot can hold.
+    case "$_have" in *eth=*) _slot_want=$_want ;; *) _slot_want=$(strip_eth "$_want") ;; esac
+    if [ "$_slot_want" = "$_have" ]; then
         log "identity ok: $_have"
         return 0
     fi
 
-    log "the boot slot carries $_have; this unit is $_want"
+    log "the boot slot carries $_have; this unit is $_slot_want"
     _tmp=$(mktemp -d)
     fdt_tool split "$BOOT_SLOT" "$_tmp/kernel" "$_tmp/dtb" "$_tmp/cmdline" \
         || { rm -rf "$_tmp"; die "cannot take the boot slot's image apart"; }
     _w=$(echo "$_want" | sed 's/.*wifi=\([^ ]*\).*/\1/'); _b=$(echo "$_want" | sed 's/.*bt=\([^ ]*\).*/\1/')
-    fdt_tool set "$_tmp/dtb" "$_w" "$_b" || { rm -rf "$_tmp"; die "cannot write the identity into the DTB"; }
+    _e=$(echo "$_want" | sed 's/.*eth=\([^ ]*\).*/\1/')
+    fdt_tool set "$_tmp/dtb" "$_w" "$_b" "$_e" || { rm -rf "$_tmp"; die "cannot write the identity into the DTB"; }
     _rd=$(current_ramdisk "$_tmp/ramdisk.img")
     pack_bootimg "$_tmp/kernel" "$_tmp/dtb" "$_tmp/boot.img" "$(cat "$_tmp/cmdline")" "$_rd" >/dev/null \
         || { rm -rf "$_tmp"; die "pack failed"; }
     fdt_tool diffcheck "$BOOT_SLOT" "$_tmp/boot.img" \
         || { rm -rf "$_tmp"; die "the repacked image is not the proven one plus the identity -- refusing"; }
-    NQ_KOTA_RELEASE=$(uname -r) NQ_KOTA_IDENTITY="$_want" cmd_stage "$_tmp/boot.img"
+    NQ_KOTA_RELEASE=$(uname -r) NQ_KOTA_IDENTITY="$_slot_want" cmd_stage "$_tmp/boot.img"
     rm -rf "$_tmp"
     if [ "$_boot" = 0 ]; then
         log "staged, not booted (--no-boot)"
