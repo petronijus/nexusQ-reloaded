@@ -24,6 +24,18 @@ contributor's Q: 0 resyncs in the same burst, one audible glitch in a real
 drag. Not fixed here: the app still applies the `volumeChanged` echoes of its
 own earlier steps mid-drag, so the slider thumb jumps (an app fix).
 
+### Fixed — the bridge stays in mDNS across an avahi restart (control **r78**)
+
+The bridge advertises `_nexusq._tcp` with one long-lived
+`avahi-publish-service`. That process exits when avahi-daemon restarts, and
+nothing started it again: the Q dropped out of the app's discovery until
+`nexusq-control` itself restarted. Any avahi restart did it — an avahi
+upgrade in a System update, and device r139's post-upgrade, which restarts
+avahi to widen its interfaces (found on the Prague Q after installing r139:
+the publisher sat as a zombie child of the bridge). It now runs with
+`--no-fail`, which reconnects and re-registers by itself (measured on the Q
+across `systemctl restart avahi-daemon`).
+
 ## [2.2.0] — 2026-12-04 — Set up the Q from its own screen, and a quieter first sound
 
 OTA-only on the v2.1.1 image: `device-google-steelhead` r138,

@@ -6724,7 +6724,12 @@ def publish_mdns():
     calling this again, so any previous avahi-publish-service is replaced rather
     than left running beside the new one (two records for one device is worse
     than none -- the app resolves the FIRST hit and would keep landing on the
-    stale name)."""
+    stale name).
+
+    --no-fail: without it avahi-publish-service exits whenever avahi-daemon
+    restarts (an avahi upgrade, device r139's post-upgrade) and nothing starts
+    it again -- the Q dropped out of the app's mDNS discovery until the bridge
+    restarted. With it the publisher reconnects and re-registers by itself."""
     global _MDNS
     with _MDNS_LOCK:
         if _MDNS is not None:
@@ -6738,6 +6743,7 @@ def publish_mdns():
             _MDNS = subprocess.Popen(
                 [
                     "avahi-publish-service",
+                    "--no-fail",
                     DEVICE_NAME,
                     "_nexusq._tcp",
                     str(PORT),
