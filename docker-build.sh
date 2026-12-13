@@ -2178,6 +2178,44 @@ PYEOF
             sync; sudo umount "$RP_MNT"; sudo losetup -d "$RP_LOOP"; rmdir "$RP_MNT"
             exit 1
         fi
+        # --- The Q's user in `audio` and `video` ---
+        # pmbootstrap adds the user to pmaports.cfg's `install_user_groups`, and
+        # since the pmaports pin of 2026-12-01 that list is netdev,plugdev,wheel:
+        # postmarketOS now leaves device access to systemd-logind's uaccess ACLs,
+        # which a seat session gets. The Q has no seat session for `user` -- its
+        # PulseAudio, librespot, shairport-sync and Roon run in a lingering user
+        # manager -- so without the groups PulseAudio cannot open a single ALSA
+        # device and plays into auto_null: the v2.3.0 candidate image was silent
+        # (found by the release flash on the Prague Q, 2026-12-14). Units in the
+        # field kept the groups from their older install. pmaports.cfg is
+        # upstream's, so the membership is added here, next to it, and the ship
+        # gate below refuses an image without it (verify-rootfs.sh checks it too).
+        for _g in audio video; do
+            if ! sudo awk -F: -v g="$_g" -v u=user '
+                    $1 == g { n = split($4, m, ","); for (i = 1; i <= n; i++) if (m[i] == u) f = 1; seen = 1 }
+                    END { exit !(seen) }' "$RP_MNT/etc/group"; then
+                echo "  SHIP GATE FAILED: the rootfs has no '$_g' group"
+                sync; sudo umount "$RP_MNT"; sudo losetup -d "$RP_LOOP"; rmdir "$RP_MNT"
+                exit 1
+            fi
+            # Rewritten in place (cat >) so the file keeps its owner and mode.
+            sudo awk -F: -v OFS=: -v g="$_g" -v u=user '
+                $1 == g { n = split($4, m, ","); f = 0
+                          for (i = 1; i <= n; i++) if (m[i] == u) f = 1
+                          if (!f) $4 = ($4 == "" ? u : $4 "," u) }
+                { print }' "$RP_MNT/etc/group" | tee /tmp/nq-group.$$ > /dev/null
+            sudo sh -c "cat /tmp/nq-group.$$ > '$RP_MNT/etc/group'"
+            rm -f /tmp/nq-group.$$
+            if ! sudo awk -F: -v g="$_g" -v u=user '
+                    $1 == g { n = split($4, m, ","); for (i = 1; i <= n; i++) if (m[i] == u) f = 1 }
+                    END { exit !f }' "$RP_MNT/etc/group"; then
+                echo "  SHIP GATE FAILED: could not add user to '$_g'"
+                sync; sudo umount "$RP_MNT"; sudo losetup -d "$RP_LOOP"; rmdir "$RP_MNT"
+                exit 1
+            fi
+        done
+        echo "  user is in audio and video (its lingering session has no logind seat ACLs)"
+
         # --- Baked-in device access, written into the ROOTFS, not into a package ---
         # Until r90 these three files were installed BY device-google-steelhead,
         # which is published to a PUBLIC GitHub Pages branch -- so every apk from

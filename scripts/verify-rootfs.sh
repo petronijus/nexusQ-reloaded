@@ -420,5 +420,21 @@ for f in etc/nexusq/theme.json etc/nexusq/ring.json etc/nexusq/eq.json \
 done
 
 say ""
+say "=== 12. the Q's user can open the sound and GPU devices ==="
+# Its PulseAudio and players run in a lingering user manager with no logind
+# seat, so the uaccess ACLs never apply: /dev/snd and the GPU are reached
+# through the groups alone. pmbootstrap stopped adding them (pmaports pin of
+# 2026-12-01) and the v2.3.0 candidate image played into auto_null.
+for g in audio video; do
+    if awk -F: -v g="$g" -v u=user '
+            $1 == g { n = split($4, m, ","); for (i = 1; i <= n; i++) if (m[i] == u) f = 1 }
+            END { exit !f }' "$MNT/etc/group"; then
+        ok "user is in $g"
+    else
+        bad "user is in $g" "not a member -- PulseAudio cannot open ALSA, the Q is silent"
+    fi
+done
+
+say ""
 say "================ $PASS passed, $FAIL failed ================"
 [ "$FAIL" -eq 0 ]
