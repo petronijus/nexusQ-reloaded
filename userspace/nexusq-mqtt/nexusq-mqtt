@@ -2508,6 +2508,226 @@ class VolumeLink:
 
 
 # --------------------------------------------------------------------------
+# Wi-Fi and Bluetooth switches from Home Assistant (control r80, mqtt r20)
+# --------------------------------------------------------------------------
+# The app's Settings > Network switches as two HA switches, through the same
+# bridge methods (setWifiEnabled / setBluetoothEnabled) and so under the same
+# rules: Wi-Fi goes off only while the cable carries the home network, and
+# comes back by itself when the cable stops doing that. The picture is not in
+# getState (reading it spawns nmcli and busctl, too dear for every app
+# connection): it is fetched with getNetwork once per bridge connection and
+# then follows the bridge's networkChanged broadcasts.
+
+NETWORK_ENABLED = os.environ.get("NQMQTT_NETWORK", "1") != "0"
+
+
+def network_topics(prefix, node_id):
+    base = f"{prefix}/{node_id}/network"
+    return {
+        "state": f"{base}/state",
+        "available": f"{base}/available",
+        "wifi": f"{base}/wifi/set",
+        "bluetooth": f"{base}/bluetooth/set",
+    }
+
+
+def network_state_payload(snap):
+    """The bridge's network snapshot -> the retained JSON HA reads, or None
+    when it is not one (a bridge older than control r80 answers getNetwork
+    with an error and never gets here)."""
+    if not isinstance(snap, dict):
+        return None
+    wifi, eth, bt = snap.get("wifi"), snap.get("ethernet"), snap.get("bluetooth")
+    if not (isinstance(wifi, dict) and isinstance(eth, dict) and isinstance(bt, dict)):
+        return None
+    return {
+        "wifi": bool(wifi.get("enabled")),
+        "wifi_fallback": bool(wifi.get("fallback")),
+        "ssid": wifi.get("ssid"),
+        "ethernet": bool(eth.get("lan")),
+        "bluetooth": bool(bt.get("enabled")),
+        "bluetooth_available": bool(bt.get("available")),
+    }
+
+
+def network_commands(kind, payload):
+    """One HA command -> [(method, params)]; anything but ON/OFF maps to
+    nothing."""
+    try:
+        text = payload.decode("utf-8").strip() if isinstance(payload, bytes) else str(payload).strip()
+    except UnicodeDecodeError:
+        return []
+    if text not in ("ON", "OFF"):
+        return []
+    method = {"wifi": "setWifiEnabled", "bluetooth": "setBluetoothEnabled"}.get(kind)
+    return [(method, {"enabled": text == "ON"})] if method else []
+
+
+def network_discovery_configs(node_id, display_name, prefix):
+    topics = network_topics(prefix, node_id)
+    _, status_topic = device_topics(prefix, node_id)
+    device = {
+        "identifiers": [node_id],
+        "name": display_name,
+        "manufacturer": "Google",
+        "model": "Nexus Q (steelhead)",
+        "sw_version": os.uname().release,
+    }
+    base = {
+        "state_topic": topics["state"],
+        "device": device,
+        "availability": [{"topic": status_topic}, {"topic": topics["available"]}],
+        "availability_mode": "all",
+        "entity_category": "config",
+    }
+    return [
+        (
+            f"switch/{node_id}/wifi/config",
+            {
+                **base,
+                "name": "Wi-Fi",
+                "unique_id": f"{node_id}_wifi",
+                "command_topic": topics["wifi"],
+                "icon": "mdi:wifi",
+                "value_template": "{{ 'ON' if value_json.wifi else 'OFF' }}",
+            },
+        ),
+        (
+            f"switch/{node_id}/bluetooth/config",
+            {
+                **base,
+                "name": "Bluetooth",
+                "unique_id": f"{node_id}_bluetooth",
+                "command_topic": topics["bluetooth"],
+                "icon": "mdi:bluetooth",
+                "value_template": "{{ 'ON' if value_json.bluetooth else 'OFF' }}",
+            },
+        ),
+    ]
+
+
+class NetworkLink:
+    """The Wi-Fi and Bluetooth switches in Home Assistant. A BridgeFeed
+    consumer like VolumeLink; `publish` and `call` are injected."""
+
+    KINDS = ("wifi", "bluetooth")
+
+    def __init__(self, node_id, display_name, prefix, discovery_prefix, publish, call=control_call, stop=None):
+        self.node_id, self.display_name = node_id, display_name
+        self.prefix, self.discovery_prefix = prefix, discovery_prefix
+        self.topics = network_topics(prefix, node_id)
+        self.publish, self.call = publish, call
+        self.stop = stop or _STOP
+        self.lock = threading.Lock()
+        self.st = None
+        self._queue = []
+        self._cv = threading.Condition()
+
+    # --- state in -----------------------------------------------------------
+    def set_state(self, full):
+        """A new bridge connection: fetch the picture on the worker, never on
+        the shared feed thread (it would hold up the ring and the volume)."""
+        self._enqueue("_refresh", None)
+
+    def apply_event(self, event, data):
+        if event != "networkChanged":
+            return False
+        return self._take(data)
+
+    def _take(self, snap):
+        payload = network_state_payload(snap)
+        if payload is None:
+            return False
+        with self.lock:
+            if self.st == payload:
+                return False
+            self.st = payload
+        self.publish_state()
+        return True
+
+    def refresh(self):
+        try:
+            snap = self.call("getNetwork", {})
+        except (OSError, ValueError, ControlError) as e:
+            log("network: getNetwork failed:", e)
+            return
+        self._take(snap)
+
+    def bridge_down(self):
+        with self.lock:
+            self.st = None
+        self.publish(self.topics["available"], "offline", True)
+
+    # --- MQTT out -----------------------------------------------------------
+    def publish_state(self):
+        with self.lock:
+            st = dict(self.st) if self.st else None
+        if st is None:
+            return
+        self.publish(self.topics["available"], "online", True)
+        self.publish(self.topics["state"], json.dumps(st), True)
+
+    def on_mqtt_connect(self):
+        for suffix, cfg in network_discovery_configs(self.node_id, self.display_name, self.prefix):
+            self.publish(f"{self.discovery_prefix}/{suffix}", json.dumps(cfg), True)
+        with self.lock:
+            up = self.st is not None
+        if up:
+            self.publish_state()
+        else:
+            self.publish(self.topics["available"], "offline", True)
+
+    # --- commands in --------------------------------------------------------
+    def command_topics(self):
+        return {self.topics[k] for k in self.KINDS}
+
+    def submit(self, topic, payload):
+        kind = {self.topics[k]: k for k in self.KINDS}.get(topic)
+        if kind is None:
+            return False
+        self._enqueue(kind, payload)
+        return True
+
+    def _enqueue(self, kind, payload):
+        with self._cv:
+            self._queue = [q for q in self._queue if q[0] != kind]
+            self._queue.append((kind, payload))
+            self._cv.notify()
+
+    def execute(self, kind, payload):
+        if kind == "_refresh":
+            self.refresh()
+            return
+        calls = network_commands(kind, payload)
+        if not calls:
+            log("network: ignored malformed", kind, "command")
+        for method, params in calls:
+            try:
+                self._take(self.call(method, params))
+            except (OSError, ValueError, ControlError) as e:
+                # e.g. Wi-Fi off without the cable: refused by the bridge
+                log("network:", method, "failed:", e)
+        # HA shows the truth: a refused or malformed command leaves the
+        # switch where the Q actually is.
+        self.publish_state()
+
+    def worker(self):
+        while not self.stop.is_set():
+            with self._cv:
+                while not self._queue and not self.stop.is_set():
+                    self._cv.wait(1)
+                if self.stop.is_set():
+                    return
+                kind, payload = self._queue.pop(0)
+            self.execute(kind, payload)
+
+    def close(self):
+        self.stop.set()
+        with self._cv:
+            self._cv.notify_all()
+
+
+# --------------------------------------------------------------------------
 # main loop
 # --------------------------------------------------------------------------
 
@@ -2781,6 +3001,11 @@ def run():
         vol = VolumeLink(node_id, display_name, prefix, conf["discovery_prefix"], safe_publish)
         feed.append(vol)
         threading.Thread(target=vol.worker, daemon=True).start()
+    net = None
+    if NETWORK_ENABLED:
+        net = NetworkLink(node_id, display_name, prefix, conf["discovery_prefix"], safe_publish)
+        feed.append(net)
+        threading.Thread(target=net.worker, daemon=True).start()
     upd = None
     if UPDATE_ENABLED:
         upd = UpdateLink(prefix, node_id, safe_publish)
@@ -2813,7 +3038,7 @@ def run():
             retained,
             guard,
             guard_answer,
-            [link for link in (ring, vol, upd) if link is not None],
+            [link for link in (ring, vol, net, upd) if link is not None],
             roon_forward if ROON_ENABLED else None,
         )
 
@@ -2853,6 +3078,8 @@ def run():
                 client.subscribe([ring.topics[k] for k in RingLink.KINDS])
             if vol is not None:
                 client.subscribe([vol.topics["level"], vol.topics["mute"]])
+            if net is not None:
+                client.subscribe(sorted(net.command_topics()))
             if upd is not None:
                 client.subscribe([upd.topics["install"], upd.topics["check"]])
             client.publish(status_topic, "online", retain=True)
@@ -2863,6 +3090,8 @@ def run():
                 ring.on_mqtt_connect()
             if vol is not None:
                 vol.on_mqtt_connect()
+            if net is not None:
+                net.on_mqtt_connect()
             if upd is not None:
                 for suffix, cfg in update_discovery_configs(node_id, display_name, prefix):
                     publish_discovery(f"{conf['discovery_prefix']}/{suffix}", json.dumps(cfg))
