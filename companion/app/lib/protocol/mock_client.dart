@@ -21,6 +21,8 @@ class MockClient implements NexusQClient {
   bool _ringOn = true;
   // Ambient brightness: the mock is always at midday, so the level is the max.
   bool _ambient = false;
+  bool _wifi = true;
+  bool _bt = true;
   Map<String, dynamic> _ringSchedule = {
     'enabled': false,
     'off': '23:00',
@@ -231,6 +233,21 @@ class MockClient implements NexusQClient {
     'ambient': _ambientState,
   };
 
+  /// The demo Q sits on a cable, so its Wi-Fi may go off.
+  Map<String, dynamic> get _networkState => {
+    'wifi': {
+      'enabled': _wifi,
+      'wanted': _wifi,
+      'fallback': false,
+      'connected': _wifi,
+      'ssid': _wifi ? 'Home' : null,
+      'signal': _wifi ? 72 : null,
+      'ip': _wifi ? '192.168.1.41' : null,
+    },
+    'ethernet': {'link': true, 'ip': '192.168.1.40', 'lan': true},
+    'bluetooth': {'enabled': _bt, 'wanted': _bt, 'available': true},
+  };
+
   Map<String, dynamic> get _ambientState => {
     'enabled': _ambient,
     'level': _brightness,
@@ -352,6 +369,21 @@ class MockClient implements NexusQClient {
         final a = _ambientState;
         _events.add(NexusQEvent('ambientChanged', a));
         return a;
+      case 'getNetwork':
+        return _networkState;
+      case 'setWifiEnabled':
+      case 'setBluetoothEnabled':
+        if (p['enabled'] is! bool) {
+          throw NexusQError('bad_request', 'enabled must be true or false');
+        }
+        if (method == 'setWifiEnabled') {
+          _wifi = p['enabled'] as bool;
+        } else {
+          _bt = p['enabled'] as bool;
+        }
+        final n = _networkState;
+        _events.add(NexusQEvent('networkChanged', n));
+        return n;
       case 'getDiagnostics':
         return _diagnostics;
       case 'setDiagnostics':

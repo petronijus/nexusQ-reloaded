@@ -113,7 +113,10 @@ class _HomeScreenState extends State<HomeScreen> {
         // back there too.
         Navigator.of(context).push(
           MaterialPageRoute(
-            builder: (_) => SettingsScreen(client: controller.client),
+            builder: (_) => SettingsScreen(
+              client: controller.client,
+              controller: controller,
+            ),
           ),
         );
       },
@@ -211,8 +214,10 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                     onPressed: () => Navigator.of(context).push(
                       MaterialPageRoute(
-                        builder: (_) =>
-                            SettingsScreen(client: controller.client),
+                        builder: (_) => SettingsScreen(
+                          client: controller.client,
+                          controller: controller,
+                        ),
                       ),
                     ),
                   );
@@ -266,7 +271,10 @@ class _HomeScreenState extends State<HomeScreen> {
                 tooltip: 'Settings',
                 onPressed: () => Navigator.of(context).push(
                   MaterialPageRoute(
-                    builder: (_) => SettingsScreen(client: controller.client),
+                    builder: (_) => SettingsScreen(
+                      client: controller.client,
+                      controller: controller,
+                    ),
                   ),
                 ),
               ),

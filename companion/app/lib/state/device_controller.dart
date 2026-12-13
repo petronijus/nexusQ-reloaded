@@ -1,9 +1,11 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math' as math;
 import 'package:flutter/widgets.dart';
 import '../debug/app_log.dart';
 import '../protocol/client.dart';
 import '../protocol/models.dart';
+import '../protocol/tcp_client.dart';
 import '../spotify/spotify_auth.dart';
 import '../spotify/spotify_player.dart';
 import '../spotify/transport_rules.dart' as rules;
@@ -28,7 +30,26 @@ import '../update/update_coordinator.dart';
 ///  * backgrounded (paused/inactive/hidden) → every timer paused, so nothing
 ///    burns battery behind the user's back.
 class DeviceController extends ChangeNotifier with WidgetsBindingObserver {
-  DeviceController(this._client);
+  DeviceController(this._client, {Future<bool> Function(String, int)? reach})
+    : _reach = reach ?? _canReach;
+
+  /// Whether this phone can open the bridge's port at an address: asked
+  /// before Wi-Fi goes off, about the cable's address.
+  final Future<bool> Function(String host, int port) _reach;
+
+  static Future<bool> _canReach(String host, int port) async {
+    try {
+      final s = await Socket.connect(
+        host,
+        port,
+        timeout: const Duration(seconds: 3),
+      );
+      s.destroy();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
 
   static const _probeTimeout = Duration(seconds: 3);
   static const _heartbeatPeriod = Duration(seconds: 25);
@@ -277,13 +298,72 @@ class DeviceController extends ChangeNotifier with WidgetsBindingObserver {
       ).catchError((Object e) => AppLog.add('update', 'remember: $e')),
     );
     unawaited(UpdateCoordinator.forClient(_client).refreshRelease());
+    unawaited(refreshNetwork());
     // A job may be running already (PROTOCOL §12d): started before the app
     // opened, or resumed by the bridge after a power cut.
     unawaited(UpdateCoordinator.forClient(_client).refreshJob());
   }
 
+  // --- Settings > Network (PROTOCOL §18) ------------------------------------
+
+  /// The Q's Wi-Fi, cable and Bluetooth; null until read, and for good on a
+  /// bridge older than control r80 (then Settings shows no Network section).
+  NetworkState? network;
+  bool _networkSupported = true;
+
+  /// Read once per connection (it spawns nmcli on the Q, so it is not polled)
+  /// and then followed through `networkChanged`.
+  Future<void> refreshNetwork() async {
+    if (!_networkSupported || _disposed) return;
+    try {
+      _applyNetwork(await _client.call('getNetwork'));
+    } on NexusQError catch (e) {
+      if (e.code == 'unknown_method') _networkSupported = false;
+      AppLog.add('ctrl', 'getNetwork: $e', warn: e.code != 'unknown_method');
+    } catch (e) {
+      AppLog.add('ctrl', 'getNetwork: $e', warn: true);
+    }
+  }
+
+  void _applyNetwork(Map<String, dynamic> j, {String? prefer}) {
+    final n = NetworkState.fromJson(j);
+    network = n;
+    // Every address the Q answers on, so a reconnect can follow it when the
+    // link this app uses goes away.
+    final c = _client;
+    if (c is TcpClient) c.knowAddresses(n.addresses, prefer: prefer);
+    if (!_disposed) notifyListeners();
+  }
+
+  /// Wi-Fi on or off. Off is refused by the Q (`conflict`) unless the cable
+  /// carries the home network. The Q cannot know whether THIS phone reaches
+  /// the cable's address (another VLAN, a guest network), so the app tries it
+  /// first and refuses with `unreachable` when it cannot. Once off is
+  /// accepted, the next dial goes to the cable's address, because the Wi-Fi
+  /// one is about to vanish.
+  Future<void> setWifiEnabled(bool on) async {
+    final c = _client;
+    final eth = network?.ethIp;
+    if (!on && c is TcpClient && eth != null && c.host != eth) {
+      if (!await _reach(eth, c.port)) {
+        throw NexusQError(
+          'unreachable',
+          'this phone cannot reach the Q at $eth',
+        );
+      }
+    }
+    final r = await _client.call('setWifiEnabled', {'enabled': on});
+    _applyNetwork(r, prefer: on ? null : NetworkState.fromJson(r).ethIp);
+  }
+
+  Future<void> setBluetoothEnabled(bool on) async {
+    _applyNetwork(await _client.call('setBluetoothEnabled', {'enabled': on}));
+  }
+
   void _onEvent(NexusQEvent e) {
     switch (e.event) {
+      case 'networkChanged':
+        _applyNetwork(e.data);
       case 'volumeChanged':
         if (e.data['volume'] is num) {
           final v = (e.data['volume'] as num).round();

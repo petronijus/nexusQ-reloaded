@@ -4,6 +4,7 @@ import 'package:simple_icons/simple_icons.dart';
 import '../debug/app_log.dart';
 import '../protocol/client.dart';
 import '../protocol/models.dart';
+import '../state/device_controller.dart';
 import '../spotify/spotify_auth.dart';
 import '../theme/nexusq_theme.dart';
 import '../update/app_update.dart';
@@ -12,6 +13,7 @@ import '../update/release_alerts.dart';
 import '../update/release_background.dart';
 import '../update/update_coordinator.dart';
 import '../update/update_job_view.dart';
+import '../widgets/network_section.dart';
 import '../widgets/whats_new.dart';
 import 'debug_log_screen.dart';
 import 'health_screen.dart';
@@ -26,8 +28,12 @@ import 'service_log_screen.dart';
 /// Bluetooth pairing lives in its own Devices screen — it is a task, not a
 /// setting (you go there to pair a thing, then leave).
 class SettingsScreen extends StatefulWidget {
-  const SettingsScreen({super.key, required this.client});
+  const SettingsScreen({super.key, required this.client, this.controller});
   final NexusQClient client;
+
+  /// The connection's controller, for the Network section (it holds the Q's
+  /// network picture); without one the section is not shown.
+  final DeviceController? controller;
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
@@ -284,6 +290,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 onTap: _renaming ? null : _promptRename,
               ),
             ),
+
+            // --- network: Wi-Fi / Bluetooth switches (PROTOCOL §18) ----------
+            if (widget.controller?.network != null) ...[
+              const SizedBox(height: 20),
+              _sectionTitle('Network'),
+              NetworkSection(controller: widget.controller!),
+            ],
 
             // --- streaming services ------------------------------------------
             const SizedBox(height: 20),

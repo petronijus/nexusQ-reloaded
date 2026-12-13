@@ -433,3 +433,62 @@ class DeviceState {
     if (j['active'] is String) output = j['active'] as String;
   }
 }
+
+/// Settings > Network (PROTOCOL §18): the Q's Wi-Fi, cable and Bluetooth, as
+/// `getNetwork` and `networkChanged` carry them.
+class NetworkState {
+  const NetworkState({
+    this.wifiEnabled = true,
+    this.wifiWanted = true,
+    this.wifiFallback = false,
+    this.ssid,
+    this.wifiSignal,
+    this.wifiIp,
+    this.ethLink = false,
+    this.ethIp,
+    this.ethLan = false,
+    this.btEnabled = true,
+    this.btAvailable = true,
+  });
+
+  final bool wifiEnabled;
+  final bool wifiWanted;
+
+  /// Wi-Fi is on although it was switched off: the cable stopped carrying
+  /// the home network, and the Q brought Wi-Fi back so it stays reachable.
+  final bool wifiFallback;
+  final String? ssid;
+  final int? wifiSignal;
+  final String? wifiIp;
+  final bool ethLink;
+  final String? ethIp;
+
+  /// The cable carries the home network: the only state in which the Q lets
+  /// Wi-Fi go off.
+  final bool ethLan;
+  final bool btEnabled;
+  final bool btAvailable;
+
+  /// The addresses the app can reach the Q on.
+  List<String> get addresses => [?ethIp, ?wifiIp];
+
+  factory NetworkState.fromJson(Map<String, dynamic> j) {
+    Map<String, dynamic> part(String k) =>
+        j[k] is Map ? Map<String, dynamic>.from(j[k] as Map) : const {};
+    String? str(Object? v) => v is String && v.isNotEmpty ? v : null;
+    final w = part('wifi'), e = part('ethernet'), b = part('bluetooth');
+    return NetworkState(
+      wifiEnabled: w['enabled'] == true,
+      wifiWanted: w['wanted'] != false,
+      wifiFallback: w['fallback'] == true,
+      ssid: str(w['ssid']),
+      wifiSignal: w['signal'] is int ? w['signal'] as int : null,
+      wifiIp: str(w['ip']),
+      ethLink: e['link'] == true,
+      ethIp: str(e['ip']),
+      ethLan: e['lan'] == true,
+      btEnabled: b['enabled'] == true,
+      btAvailable: b['available'] != false,
+    );
+  }
+}

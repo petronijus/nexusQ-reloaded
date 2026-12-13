@@ -13,10 +13,36 @@ import 'client.dart';
 /// re-subscribes. The reconnect *policy* (backoff, heartbeat, lifecycle
 /// probes) lives in DeviceController, keyed off [needsSupervision].
 class TcpClient implements NexusQClient {
-  TcpClient({required this.host, this.port = 45015});
+  TcpClient({required String host, this.port = 45015}) : _hosts = [host];
 
-  final String host;
+  /// Every address the Q is known to answer on, the one in use first-tried.
+  /// It starts with the address the Q was found or typed at; [knowAddresses]
+  /// adds its others (the cable's and the Wi-Fi's, from getNetwork). A dial
+  /// that fails moves on to the next one, so the app follows the Q when one
+  /// of its links goes away -- Wi-Fi switched off in Settings, or a cable
+  /// pulled while Wi-Fi comes back (PROTOCOL §18).
+  List<String> _hosts;
+  int _hostIdx = 0;
   final int port;
+
+  /// The address the next dial goes to (the live one while connected).
+  String get host => _hosts[_hostIdx];
+
+  /// The Q's addresses as it reports them; [prefer] (when among them) is
+  /// dialled next, the current one stays otherwise. Takes effect at the next
+  /// dial: a live connection is never cut for it.
+  void knowAddresses(Iterable<String> addrs, {String? prefer}) {
+    final current = host;
+    final all = <String>[current];
+    for (final a in addrs) {
+      if (a.isNotEmpty && !all.contains(a)) all.add(a);
+    }
+    _hosts = all;
+    _hostIdx = (prefer != null && all.contains(prefer))
+        ? all.indexOf(prefer)
+        : 0;
+    if (host != current) AppLog.add('tcp', 'next dial goes to $host');
+  }
 
   Socket? _socket;
   Future<void>? _dialing; // single-flight guard: concurrent connects share it
@@ -51,11 +77,14 @@ class TcpClient implements NexusQClient {
 
   Future<void> _dial() async {
     AppLog.add('tcp', 'dial $host:$port');
-    final s = await Socket.connect(
-      host,
-      port,
-      timeout: const Duration(seconds: 5),
-    );
+    final Socket s;
+    try {
+      s = await Socket.connect(host, port, timeout: const Duration(seconds: 5));
+    } catch (_) {
+      // The next attempt tries the Q's next address, when it has one.
+      if (_hosts.length > 1) _hostIdx = (_hostIdx + 1) % _hosts.length;
+      rethrow;
+    }
     if (_closed) {
       s.destroy();
       return;
