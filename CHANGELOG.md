@@ -6,7 +6,7 @@ All notable changes to Nexus Q Reloaded. Format follows
 
 ## [Unreleased]
 
-### Fixed — dragging the app's volume slider clicks every player (`nexusq-control` **r78**, GitHub #12, PR #13)
+### Fixed — dragging the app's volume slider clicks every player (`nexusq-control` **r79**, GitHub #12, PR #13)
 
 The app sends a `setVolume` for each step of a drag, ~30 a second, and the
 bridge wrote each one at once: two `pactl` processes, and two more for every
@@ -29,18 +29,37 @@ resyncs in the same burst. On top of it:
 - A level is written without `set-sink-mute 0` when the sink is known to be
   unmuted: one `pactl` per write instead of two. An unmute asked for by a step
   the drag has already replaced is still written.
+- Every write is the only one running, in request order: a mute or a direct
+  write (the first-volume cap, a restore) waits for the writer and the writer
+  for it. Before, a step that arrived while a mute wrote the queued level ran
+  beside it, so mute and unmute could land in either order.
+- A sink read that a write overtook is thrown away: `_reconcile_volume` runs on
+  `pa_watch_thread` and on the writer's idle thread, and a read from before a
+  mute could otherwise be taken into the state and the saved volume (which
+  `_restore_volume` would then apply, unmuted, at the next start).
+- A batch of PulseAudio events is at most 0.25 s old, so a knob spun without a
+  pause still reaches the app; a batch that fails is logged and the watch goes
+  on instead of ending until the bridge restarts.
+- The volume path reads the sink list from a cache (at most 5 s old, dropped
+  whenever a sink comes or goes or the bridge loads a sink module). Resolving
+  the active output's sink ran `pactl list short sinks` for every step, and a
+  `pactl` is ~33 ms of an A9 core; on the Prague Q the bridge itself was the
+  biggest CPU user during a drag, ahead of PulseAudio (2026-12-13).
 
 ### Fixed — the volume slider's thumb jumps back while it is dragged (app **1.28.3+73**, GitHub #12)
 
 The app wrote every `volumeChanged` into the slider, and during a drag those
 were the bridge's late answers to steps the thumb had already left, so it
 snapped back and forth. While a drag is on, and until the Q confirms the
-level it ended on (at most 1.5 s), the slider's own value stands; mute from
-events still applies, and after that the Q leads again (the dome knob, Home
-Assistant). Steps go out at most every 100 ms instead of ~30 a second, and
+level it ended on (at most 1.5 s after the last step), the slider's own value
+stands; mute from events still applies, and after that the Q leads again
+(the dome knob, Home Assistant): a level an event brought during the hold is
+applied when the hold runs out, and a drag that never reports its end (the
+slider gone mid-drag) lets go by itself. Steps go out at most every 100 ms
+instead of ~30 a second, and
 the release is sent at once.
 
-### Fixed — the bridge stays in mDNS across an avahi restart (control **r78**)
+### Fixed — the bridge stays in mDNS across an avahi restart (control **r79**)
 
 The bridge advertises `_nexusq._tcp` with one long-lived
 `avahi-publish-service`. That process exits when avahi-daemon restarts, and

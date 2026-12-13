@@ -138,6 +138,30 @@ void main() {
     c.dispose();
   });
 
+  test('a level held back is applied when the hold runs out', () async {
+    final (c, bridge) = controller();
+    c.beginVolumeDrag();
+    c.setVolume(20);
+    c.commitVolume(50);
+    bridge.echo(37); // the knob, just after the release; the Q never says 50
+    await settle();
+    expect(c.state.volume, 50);
+    await Future<void>.delayed(const Duration(milliseconds: 250));
+    expect(c.state.volume, 37); // no further event needed
+    c.dispose();
+  });
+
+  test('a drag that never reports its end still lets go', () async {
+    final (c, bridge) = controller();
+    c.beginVolumeDrag();
+    c.setVolume(20); // then the slider is torn down: no commitVolume
+    await Future<void>.delayed(const Duration(milliseconds: 250));
+    bridge.echo(31);
+    await settle();
+    expect(c.state.volume, 31);
+    c.dispose();
+  });
+
   test('with no drag the Q leads at once', () async {
     final (c, bridge) = controller();
     bridge.echo(27);

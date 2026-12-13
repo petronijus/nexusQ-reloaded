@@ -48,7 +48,7 @@ class FakePulse:
         self.sink, self.source, self.up = default_sink, default_source, up
         self.source_writes = []
 
-    def sinks(self):
+    def sinks(self, max_age=0):
         return [SPDIF, SPEAKER] if self.up else []
 
     def default_sink(self):

@@ -55,7 +55,7 @@ class FakePulse:
         self.up = up
         self.default = default
 
-    def sinks(self):
+    def sinks(self, max_age=0):
         return [SPDIF, SPEAKER] if self.up else []
 
     def default_sink(self):
@@ -83,6 +83,7 @@ class FakeMixer:
         self.level, self.muted = level, muted
         self.writes = []
         self.unmutes = 0
+        self.gen = 0  # the real Mixer's write generation; writes here are instant
 
     def get(self, sink):
         if not self.pulse.up or not sink:

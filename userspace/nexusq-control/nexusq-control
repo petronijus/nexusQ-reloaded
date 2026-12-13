@@ -55,6 +55,9 @@ AMP_CTRL = os.environ.get("NEXUSQ_AMP_CTRL", "Speaker")
 # cookie (verified). Both overridable, like MIXER_CARD.
 PULSE_SERVER = os.environ.get("NEXUSQ_PULSE_SERVER", "unix:/run/user/10000/pulse/native")
 PULSE_COOKIE = os.environ.get("NEXUSQ_PULSE_COOKIE", "/home/user/.config/pulse/cookie")
+# How old a sink list the volume path may use (Pulse.sinks); a sink coming or
+# going drops it at once anyway.
+SINK_LIST_MAX_AGE_S = 5.0
 NEXUSQD_SOCK = os.environ.get("NEXUSQD_SOCK", "/run/nexusqd.sock")
 HOOK_SOCK = os.environ.get("NEXUSQ_HOOK_SOCK", "/run/nexusq-control.sock")
 IDENTITY_PATH = os.environ.get("NEXUSQ_IDENTITY", "/etc/nexusq/device.json")
@@ -1238,8 +1241,20 @@ class Pulse:
     default sink, and move sink-inputs. Resilient — a pactl hiccup never throws,
     it degrades to empty/None so it can't take down the bridge."""
 
-    def sinks(self):
-        """Return the list of PA sink names (`pactl list short sinks`), or []."""
+    _sinks_cache = None  # (monotonic time, names) of the last good read
+
+    def sinks(self, max_age=0):
+        """Return the list of PA sink names (`pactl list short sinks`), or [].
+
+        max_age > 0 accepts a list read up to that many seconds ago. The
+        volume path resolves the active sink on every setVolume, and one
+        pactl is ~33 ms of an A9 core: during a slider drag that was most of
+        the bridge's work (measured 2026-12-13, GitHub #12). The cache is
+        dropped whenever a sink comes or goes (forget_sinks: pa_watch_thread,
+        and this class's own module loads)."""
+        cached = self._sinks_cache
+        if max_age > 0 and cached is not None and time.monotonic() - cached[0] < max_age:
+            return list(cached[1])
         try:
             r = _pactl("list", "short", "sinks")
             if r.returncode != 0:
@@ -1249,10 +1264,14 @@ class Pulse:
                 cols = ln.split("\t")
                 if len(cols) >= 2 and cols[1].strip():
                     names.append(cols[1].strip())
-            return names
+            self._sinks_cache = (time.monotonic(), names)
+            return list(names)
         except Exception as e:  # noqa: BLE001 - never let pactl kill the bridge
             log("pactl list sinks failed:", e)
             return []
+
+    def forget_sinks(self):
+        self._sinks_cache = None
 
     def source_state(self, name):
         """A PA source's run state ("RUNNING"/"IDLE"/"SUSPENDED"), or "" when it
@@ -1367,8 +1386,10 @@ class Pulse:
         Given a longer default timeout than the rest of pactl use here: loading
         a sink opens the ALSA device for real, and on the HDMI card that means
         the DSS and the HDMI wrapper, which is slower than a query."""
+        self.forget_sinks()
         try:
             r = _pactl("load-module", module, *args, timeout=timeout)
+            self.forget_sinks()  # a sink module: the list changes now
             if r.returncode != 0:
                 log(f"pactl load-module {module} failed:", (r.stderr or "").strip()[:160])
                 return None
@@ -1385,6 +1406,7 @@ class Pulse:
             _pactl("unload-module", str(index))
         except Exception as e:  # noqa: BLE001
             log("pactl unload-module failed:", e)
+        self.forget_sinks()
 
 
 class Mixer:
@@ -1409,6 +1431,9 @@ class Mixer:
         self._target = None  # (sink, pct, unmute): the newest level not written yet
         self._writing = False
         self._worker = None
+        # Bumped as each write starts: a level read while it changed is stale
+        # (Bridge._reconcile_volume throws such a read away).
+        self.gen = 0
         self.on_idle = None  # called once a run of queued writes is done
 
     def busy(self):
@@ -1450,11 +1475,13 @@ class Mixer:
     def _write_loop(self):
         while True:
             with self._cv:
-                while self._target is None:
+                # also while a direct write (_exclusive) runs: one write at a time
+                while self._target is None or self._writing:
                     self._cv.wait()
                 sink, pct, unmute = self._target
                 self._target = None
                 self._writing = True
+                self.gen += 1
             try:
                 self._write(sink, pct, unmute)
             finally:
@@ -1465,7 +1492,7 @@ class Mixer:
     def _done_writing(self):
         """A write is over. Returns whether a level is still queued; when none
         is, the queue has drained, and on_idle is told -- whoever wrote last,
-        the writer or a _flush, so the bridge always gets to read the sink it
+        the writer or an _exclusive write, so the bridge always gets to read the sink it
         held off reading."""
         with self._cv:
             self._writing = False
@@ -1480,20 +1507,23 @@ class Mixer:
                     log("volume idle callback failed:", e)
         return more
 
-    def _flush(self):
-        """Write a queued level now, so a direct write never lands under it
-        (a mute must not be undone by an older queued unmute)."""
+    def _exclusive(self, write):
+        """Run a direct write as the only write: after the one in flight, and
+        after the level still queued, which is written first -- so a mute is
+        never undone by an older queued unmute, and the writer never runs
+        beside it."""
         with self._cv:
             while self._writing:
                 self._cv.wait()
             target, self._target = self._target, None
+            self._writing = True
+            self.gen += 1
+        try:
             if target:
-                self._writing = True
-        if target:
-            try:
                 self._write(*target)
-            finally:
-                self._done_writing()
+            write()
+        finally:
+            self._done_writing()
 
     def get(self, sink):
         """Return (volume 0..100, muted) for `sink`, or (None, None) on failure."""
@@ -1518,8 +1548,8 @@ class Mixer:
         which must never un-mute the amplifier."""
         if not sink:
             return
-        self._flush()
-        self._write(sink, max(0, min(100, int(pct))), unmute)
+        pct = max(0, min(100, int(pct)))
+        self._exclusive(lambda: self._write(sink, pct, unmute))
 
     def _write(self, sink, pct, unmute):
         try:
@@ -1532,11 +1562,14 @@ class Mixer:
     def set_muted(self, sink, muted):
         if not sink:
             return
-        self._flush()
-        try:
-            _pactl("set-sink-mute", sink, "1" if muted else "0")
-        except Exception as e:  # noqa: BLE001
-            log("pactl set mute failed:", e)
+
+        def write():
+            try:
+                _pactl("set-sink-mute", sink, "1" if muted else "0")
+            except Exception as e:  # noqa: BLE001
+                log("pactl set mute failed:", e)
+
+        self._exclusive(write)
 
 
 def nexusqd_send(line):
@@ -5633,12 +5666,13 @@ class Bridge:
         return now
 
     # --- output/sink resolution -----------------------------------------
-    def _sink_for_output(self, oid):
-        """Resolve an output id (speaker/spdif/hdmi) to a present PA sink name, or None."""
+    def _sink_for_output(self, oid, max_age=0):
+        """Resolve an output id (speaker/spdif/hdmi) to a present PA sink name, or None.
+        max_age: see Pulse.sinks."""
         o = OUTPUT_BY_ID.get(oid)
         if o is None:
             return None
-        return next((n for n in self.pulse.sinks() if o["match"] in n), None)
+        return next((n for n in self.pulse.sinks(max_age=max_age) if o["match"] in n), None)
 
     def _output_for_sink(self, sink):
         """Reverse-map a PA sink name to a known output id, or None if unrecognised."""
@@ -5679,7 +5713,9 @@ class Bridge:
         """The PA sink of the currently-selected output (fall back to PA's default)."""
         with self.lock:
             oid = self.state.get("output")
-        return (self._sink_for_output(oid) if oid else None) or self.pulse.default_sink()
+        # the cached sink list: this runs for every volume step of a drag
+        sink = self._sink_for_output(oid, max_age=SINK_LIST_MAX_AGE_S) if oid else None
+        return sink or self.pulse.default_sink()
 
     def _reconcile_source(self):
         """Keep PA's default SOURCE on the active output's monitor: that is
@@ -5723,23 +5759,31 @@ class Bridge:
             # shows an older one, which must not be taken back over the app's.
             # on_idle reconciles once the queue has drained.
             return False
+        gen = self.mixer.gen
         sink = self._active_sink()
         if not sink:
             return False
         vol, muted = self.mixer.get(sink)
-        if vol is None or self.mixer.busy():
-            # (again: a level may have been queued while get() ran)
+        if vol is None:
             return False
         muted = bool(muted)
         with self.lock:
+            if self.mixer.busy() or self.mixer.gen != gen:
+                # A write started while the sink was read (this runs on
+                # pa_watch_thread and on the writer's on_idle thread): the
+                # read may predate a mute. Drop it; that write's own event
+                # and on_idle reconcile again (fleet review, GitHub #12).
+                return False
             moved = vol != self.state["volume"] or muted != self.state["muted"]
             if moved:
                 self.state["volume"] = vol
                 self.state["muted"] = muted
             oid = self.state["output"]
-        # Every front end that bypasses the bridge (the knob, a player through
-        # nexusq_vol, the panel applet) arrives here: keep the store's copy.
-        self.volumes.note(oid, vol, muted)
+            # Every front end that bypasses the bridge (the knob, a player
+            # through nexusq_vol, the panel applet) arrives here: keep the
+            # store's copy -- under the lock, so a stale read can never be
+            # noted after the command that replaced it.
+            self.volumes.note(oid, vol, muted)
         if moved:
             self.broadcast("volumeChanged", {"volume": vol, "muted": muted})
             self.airplay_volume.volume_changed(vol, muted)
@@ -6817,13 +6861,17 @@ def set_name(p):
     return {"name": name, "room": room, "hostname": host, "mdns": host + ".local"}
 
 
-# How long pa_watch_thread waits after an event for the rest of its burst.
+# How long pa_watch_thread waits after an event for the rest of its burst,
+# and the oldest a batch may get: a knob spun without a pause still reaches
+# the app (and AirPlay its play/pause) four times a second.
 PA_EVENT_SETTLE_S = 0.05
+PA_EVENT_MAX_AGE_S = 0.25
 
 
-def pa_event_batches(fd, settle_s=PA_EVENT_SETTLE_S):
+def pa_event_batches(fd, settle_s=PA_EVENT_SETTLE_S, max_age_s=PA_EVENT_MAX_AGE_S):
     """Yield the lines of `pactl subscribe` (read from the raw fd) in bursts:
-    every line that arrives within settle_s of the one before is one batch.
+    every line that arrives within settle_s of the one before is one batch,
+    up to max_age_s after the batch's first line.
 
     One volume step fires several events (the volume, the mute, a run-state
     change), and a slider drag ~30 steps a second; reading the sink back once
@@ -6835,7 +6883,13 @@ def pa_event_batches(fd, settle_s=PA_EVENT_SETTLE_S):
     while True:
         lines = []
         timeout = None  # block for the first line of a batch
+        first = None
         while True:
+            if first is not None:
+                left = max_age_s - (time.monotonic() - first)
+                if left <= 0:
+                    break  # an endless burst still comes out in slices
+                timeout = min(timeout, left)
             ready, _, _ = select.select([fd], [], [], timeout)
             if not ready:
                 break  # quiet for settle_s: the burst is over
@@ -6850,6 +6904,8 @@ def pa_event_batches(fd, settle_s=PA_EVENT_SETTLE_S):
             buf += chunk
             *done, buf = buf.split(b"\n")
             lines.extend(ln.decode(errors="replace").strip() for ln in done if ln.strip())
+            if lines and first is None:
+                first = time.monotonic()
             timeout = settle_s if lines else None
         if lines:
             yield lines
@@ -6858,8 +6914,8 @@ def pa_event_batches(fd, settle_s=PA_EVENT_SETTLE_S):
 def pa_batch_kinds(lines):
     """What a batch of `pactl subscribe` lines asks for, each kind once:
     {"cards": [new card indexes], "sink_input": bool, "server": bool,
-    "sink": bool}."""
-    kinds = {"cards": [], "sink_input": False, "server": False, "sink": False}
+    "sink": bool, "sinks_changed": bool (a sink was added or removed)}."""
+    kinds = {"cards": [], "sink_input": False, "server": False, "sink": False, "sinks_changed": False}
     for line in lines:
         m = re.search(r"'new' on card #(\d+)", line)
         if m:
@@ -6870,7 +6926,36 @@ def pa_batch_kinds(lines):
             kinds["server"] = True
         elif "on sink #" in line:
             kinds["sink"] = True
+            if "'new'" in line or "'remove'" in line:
+                kinds["sinks_changed"] = True
     return kinds
+
+
+def pa_handle_batch(bridge, kinds):
+    """Act on one batch of `pactl subscribe` events (pa_batch_kinds), each
+    kind of change once."""
+    for card in kinds["cards"]:
+        try:
+            bridge.on_pa_card_new(card)
+        except Exception as e:
+            log("chime: card check failed:", e)
+    if kinds["sink_input"]:
+        # AirPlay's play/pause lives here: shairport's sink-input corks and
+        # uncorks with the sender. Free to watch -- this loop is already
+        # running for the volume knob.
+        try:
+            bridge.airplay_sync(airplay_pa_state(bridge))
+        except Exception as e:
+            log("airplay: sync failed:", e)
+    if kinds["sinks_changed"]:
+        # a sink appeared or went (HDMI, a Bluetooth speaker): the cached
+        # sink list is out of date
+        bridge.pulse.forget_sinks()
+    if kinds["server"]:
+        # the default sink or source changed
+        bridge._reconcile_source()
+    if kinds["sink"]:
+        bridge._reconcile_volume()
 
 
 def pa_watch_thread(bridge):
@@ -6895,25 +6980,10 @@ def pa_watch_thread(bridge):
             bridge._reconcile_volume()
             bridge._reconcile_source()
             for batch in pa_event_batches(proc.stdout.fileno()):
-                kinds = pa_batch_kinds(batch)
-                for card in kinds["cards"]:
-                    try:
-                        bridge.on_pa_card_new(card)
-                    except Exception as e:
-                        log("chime: card check failed:", e)
-                if kinds["sink_input"]:
-                    # AirPlay's play/pause lives here: shairport's sink-input
-                    # corks and uncorks with the sender. Free to watch -- this
-                    # loop is already running for the volume knob.
-                    try:
-                        bridge.airplay_sync(airplay_pa_state(bridge))
-                    except Exception as e:
-                        log("airplay: sync failed:", e)
-                if kinds["server"]:
-                    # the default sink or source changed
-                    bridge._reconcile_source()
-                if kinds["sink"]:
-                    bridge._reconcile_volume()
+                try:
+                    pa_handle_batch(bridge, pa_batch_kinds(batch))
+                except Exception as e:  # noqa: BLE001 - one bad batch must not end the watch
+                    log("pa watch: batch failed:", e)
         except FileNotFoundError:
             log("pactl not found; dome-dial -> app volume sync disabled")
             return

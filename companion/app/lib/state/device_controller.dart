@@ -366,23 +366,58 @@ class DeviceController extends ChangeNotifier with WidgetsBindingObserver {
   Duration volumeSettle = const Duration(milliseconds: 1500);
 
   bool _dragging = false;
-  int? _volumeTarget; // the level the app last asked for, until confirmed
-  DateTime? _volumeTargetUntil;
+  int? _volumeTarget; // the level the app last asked for, while held
+  int? _heldVolume; // the newest level from an event the hold kept out
+  DateTime _holdUntil = DateTime.fromMillisecondsSinceEpoch(0);
+  Timer? _holdTimer;
   DateTime? _lastVolumeSend;
+  int? _lastVolumeSent;
   Timer? _volumeSendTimer;
 
-  int? _lastVolumeSent;
+  /// Keep the app's own level for [volumeSettle] from now. Every drag step
+  /// and the release extend it, so a drag that never reports its end (the
+  /// slider torn down mid-drag, a dropped connection) still lets go.
+  void _hold(int target) {
+    _volumeTarget = target;
+    _holdUntil = DateTime.now().add(volumeSettle);
+    _holdTimer?.cancel();
+    _holdTimer = Timer(volumeSettle, _holdExpired);
+  }
+
+  void _endHold() {
+    _holdTimer?.cancel();
+    _holdTimer = null;
+    _dragging = false;
+    _volumeTarget = null;
+    _heldVolume = null;
+  }
+
+  /// The Q never confirmed the app's level in time: its own word (the newest
+  /// level an event brought meanwhile) takes over.
+  void _holdExpired() {
+    if (_disposed || _volumeTarget == null) return;
+    final held = _heldVolume;
+    _endHold();
+    if (held != null && held != state.volume) {
+      state.volume = held;
+      notifyListeners();
+    }
+  }
 
   /// Whether a volume [v] from an event must not replace the app's own.
   bool _volumeHeld(int v) {
-    if (_dragging) return true;
-    final target = _volumeTarget, until = _volumeTargetUntil;
-    if (target == null || until == null) return false;
-    if (v == target || DateTime.now().isAfter(until)) {
-      _volumeTarget = null; // confirmed, or waited long enough: the Q leads
+    final target = _volumeTarget;
+    if (target == null) return false;
+    if (DateTime.now().isAfter(_holdUntil)) {
+      _endHold(); // waited long enough: the Q leads
       return false;
     }
-    return true; // an echo of a step the slider has already left
+    if (!_dragging && v == target) {
+      _endHold(); // the Q confirms the released level
+      return false;
+    }
+    _heldVolume = v; // an echo of a step the slider has left, or the knob
+    return true;
   }
 
   void _sendVolume() {
@@ -396,13 +431,13 @@ class DeviceController extends ChangeNotifier with WidgetsBindingObserver {
   /// The slider is being dragged: hold the app's own value against echoes.
   void beginVolumeDrag() {
     _dragging = true;
+    _hold(state.volume);
   }
 
   void setVolume(int v) {
     state.volume = v.clamp(0, 100);
     state.muted = false;
-    _volumeTarget = state.volume;
-    _volumeTargetUntil = DateTime.now().add(volumeSettle);
+    _hold(state.volume);
     notifyListeners();
     final last = _lastVolumeSend;
     final since = last == null ? null : DateTime.now().difference(last);
@@ -428,8 +463,7 @@ class DeviceController extends ChangeNotifier with WidgetsBindingObserver {
     }
     // the release always reaches the Q at once, whatever the throttle holds
     if (_volumeSendTimer != null || _lastVolumeSent != level) _sendVolume();
-    _volumeTarget = level;
-    _volumeTargetUntil = DateTime.now().add(volumeSettle);
+    _hold(level);
     if (transportRoute != TransportRoute.spotifyWeb ||
         state.nowPlaying.source != 'spotify') {
       return;
@@ -746,6 +780,7 @@ class DeviceController extends ChangeNotifier with WidgetsBindingObserver {
     _retryTimer?.cancel();
     _queueTimer?.cancel();
     _volumeSendTimer?.cancel();
+    _holdTimer?.cancel();
     _stopHeartbeat();
     _evSub?.cancel();
     _connSub?.cancel();

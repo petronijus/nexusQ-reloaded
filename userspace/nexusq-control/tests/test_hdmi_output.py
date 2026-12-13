@@ -52,7 +52,7 @@ class FakePulse:
         self.default = SPEAKER
         self.moved = []
 
-    def sinks(self):
+    def sinks(self, max_age=0):
         return list(self._sinks)
 
     def default_sink(self):

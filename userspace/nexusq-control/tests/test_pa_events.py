@@ -66,7 +66,9 @@ class TestEventBatches(unittest.TestCase):
                 "Event 'new' on card #3",
             ]
         )
-        self.assertEqual(kinds, {"cards": [2, 3], "sink_input": True, "server": True, "sink": True})
+        self.assertEqual(
+            kinds, {"cards": [2, 3], "sink_input": True, "server": True, "sink": True, "sinks_changed": False}
+        )
 
     def test_a_burst_of_sink_events_reads_the_sink_once(self):
         from unittest import mock

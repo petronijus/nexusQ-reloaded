@@ -108,7 +108,7 @@ vocabulary (`setMasterVolume`/`getMasterMute`/`setBrightness`/`setTheme`/`getPla
 Volume/mute act on the **currently-active output's PA sink** (input-agnostic —
 follows the selected output, and applies to any input feeding it).
 
-**Slider drags (control r78, app 1.28.3, GitHub #12).** The reply and the
+**Slider drags (control r79, app 1.28.3, GitHub #12).** The reply and the
 `volumeChanged` come at once, but the bridge writes the sink through one
 queue that keeps only the newest level, so a burst of `setVolume` costs a
 handful of writes. Every step is still answered with a `volumeChanged`, and
