@@ -23,6 +23,8 @@ import sys
 import tempfile
 import threading
 import unittest
+
+from pa_pipe import PipeStdout
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -246,7 +248,7 @@ class TestWiring(unittest.TestCase):
     def test_the_watcher_hands_card_events_over(self):
         b = mock.Mock()
         proc = mock.Mock()
-        proc.stdout = iter(["Event 'new' on card #7\n", "Event 'change' on card #7\n"])
+        proc.stdout = PipeStdout(["Event 'new' on card #7\n", "Event 'change' on card #7\n"])
         with (
             mock.patch.object(MOD.subprocess, "Popen", side_effect=[proc, FileNotFoundError]),
             mock.patch.object(MOD.time, "sleep"),

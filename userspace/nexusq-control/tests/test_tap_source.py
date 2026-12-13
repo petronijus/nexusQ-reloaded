@@ -20,6 +20,8 @@ import importlib.util
 import os
 import threading
 import unittest
+
+from pa_pipe import PipeStdout
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -88,7 +90,7 @@ class Bridge:
 
 def run_one_subscribe(b, lines=()):
     class Proc:
-        stdout = iter(lines)
+        stdout = PipeStdout(lines)
 
         def kill(self):
             pass

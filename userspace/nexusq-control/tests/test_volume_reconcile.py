@@ -25,6 +25,8 @@ import os
 import threading
 import time
 import unittest
+
+from pa_pipe import PipeStdout
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -101,9 +103,9 @@ class FakeMixer:
     def busy(self):
         return False  # writes land at once here: nothing is ever queued
 
-    def set_volume_soon(self, sink, pct):
+    def set_volume_soon(self, sink, pct, unmute=True):
         # the real Mixer queues this for its writer; here it lands at once
-        self.set_volume(sink, pct)
+        self.set_volume(sink, pct, unmute=unmute)
 
 
 class FakeFollow:
@@ -222,7 +224,7 @@ class TestWatchThreadReconcilesOnSubscribe(Patched):
 
     def run_one_subscribe(self, b, lines=()):
         class Proc:
-            stdout = iter(lines)
+            stdout = PipeStdout(lines)
 
             def kill(self):
                 pass
@@ -382,6 +384,22 @@ class TestQueuedWrites(unittest.TestCase):
         self.assertEqual(self.volumes(), ["33%"])
         self.assertFalse(self.mixer.busy())  # the knob must still reconcile
 
+    def test_a_known_unmuted_sink_is_not_unmuted_again(self):
+        self.mixer.set_volume_soon("sink", 20, unmute=False)
+        self.assertTrue(self.idle.wait(5))
+        self.assertEqual(self.calls, [("set-sink-volume", "sink", "20%")])
+
+    def test_an_unmute_is_kept_when_its_level_is_replaced(self):
+        self.gate.clear()
+        self.mixer.set_volume_soon("sink", 10, unmute=False)
+        self.assertTrue(self.entered.wait(5))  # the writer holds 10
+        self.mixer.set_volume_soon("sink", 20, unmute=True)
+        self.mixer.set_volume_soon("sink", 30, unmute=False)  # replaces 20 before it is written
+        self.gate.set()
+        self.assertTrue(self.idle.wait(5))
+        self.assertEqual(self.volumes(), ["10%", "30%"])
+        self.assertIn(("set-sink-mute", "sink", "0"), self.calls)
+
     def test_reconcile_waits_for_the_queue(self):
         pulse = FakePulse(up=True, default=SPEAKER)
         mixer = FakeMixer(pulse, level=30)
@@ -390,6 +408,35 @@ class TestQueuedWrites(unittest.TestCase):
         self.assertFalse(b._reconcile_volume())
         self.assertEqual(b.state["volume"], 50)
         self.assertEqual(b.sent, [])
+
+
+class TestSetVolumeUnmutes(Patched):
+    """Setting a level unmutes, but a sink known to be unmuted is not unmuted
+    again on every step of a drag (one pactl less per write, GitHub #12)."""
+
+    def test_a_known_unmuted_level_skips_the_unmute(self):
+        pulse = FakePulse(up=True, default=SPEAKER)
+        mixer = FakeMixer(pulse, level=30, muted=False)
+        b = Bridge(pulse, mixer, volume=30, muted=False, output="speaker")
+        b._volume_cmd("setVolume", {"volume": 35})
+        self.assertEqual(mixer.level, 35)
+        self.assertEqual(mixer.unmutes, 0)
+
+    def test_a_muted_sink_is_unmuted(self):
+        pulse = FakePulse(up=True, default=SPEAKER)
+        mixer = FakeMixer(pulse, level=30, muted=True)
+        b = Bridge(pulse, mixer, volume=30, muted=True, output="speaker")
+        res, _ = b._volume_cmd("setVolume", {"volume": 35})
+        self.assertEqual(mixer.unmutes, 1)
+        self.assertFalse(mixer.muted)
+        self.assertFalse(res["muted"])
+
+    def test_an_unknown_mute_state_unmutes(self):
+        pulse = FakePulse(up=True, default=SPEAKER)
+        mixer = FakeMixer(pulse, level=30, muted=False)
+        b = Bridge(pulse, mixer, volume=30, muted=None, output="speaker")
+        b._volume_cmd("adjustVolume", {"steps": 2})
+        self.assertEqual(mixer.unmutes, 1)
 
 
 if __name__ == "__main__":

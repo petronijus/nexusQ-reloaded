@@ -6,23 +6,29 @@ All notable changes to Nexus Q Reloaded. Format follows
 
 ## [Unreleased]
 
-### Fixed — dragging the app's volume slider clicks every player (`nexusq-control` **r77**)
+### Fixed — dragging the app's volume slider clicks every player (`nexusq-control` **r78**, GitHub #12, PR #13)
 
 The app sends a `setVolume` for each step of a drag, ~30 a second, and the
-bridge wrote each one at once: two `pactl` processes, and two more when
-`pa_watch_thread` read back the sink event it caused. That took both cores, and
-the playing stream underran; Sendspin logged 15 hard resyncs in a 4 s burst.
-`setVolume` and `adjustVolume` now queue the level for one writer thread that
-writes only the newest (`Mixer.set_volume_soon`, at most one write per ~50 ms
-plus the write itself); the reply and the `volumeChanged` broadcast stay
-immediate. `_reconcile_volume` stands aside while a level is queued, so it
-does not take the older level still in PulseAudio back over the app's, and
-reads the sink once the queue drains (on a thread of its own, so a stalled
-client cannot hold up the writer). A mute or any direct write first writes
-what is queued, so a queued level does not unmute over it. Measured on a
-contributor's Q: 0 resyncs in the same burst, one audible glitch in a real
-drag. Not fixed here: the app still applies the `volumeChanged` echoes of its
-own earlier steps mid-drag, so the slider thumb jumps (an app fix).
+bridge wrote each one at once: two `pactl` processes, and two more for every
+sink event that write caused, when `pa_watch_thread` read the sink back. That
+took both cores, and the playing stream underran; Sendspin logged 15 hard
+resyncs in a 4 s burst. Contributed by jarrettv (PR #13): `setVolume` and
+`adjustVolume` now queue the level for one writer thread that writes only the
+newest (`Mixer.set_volume_soon`, at most one write per ~50 ms plus the write
+itself); the reply and the `volumeChanged` broadcast stay immediate.
+`_reconcile_volume` stands aside while a level is queued, so it does not take
+the older level still in PulseAudio back over the app's, and reads the sink
+once the queue drains (on a thread of its own, so a stalled client cannot hold
+up the writer). A mute or any direct write first writes what is queued, so a
+queued level does not unmute over it. Measured on the contributor's Q: 0
+resyncs in the same burst. On top of it:
+
+- `pa_watch_thread` handles `pactl subscribe` a burst at a time
+  (`pa_event_batches`): the several events one write fires cost one read of
+  the sink, not one each.
+- A level is written without `set-sink-mute 0` when the sink is known to be
+  unmuted: one `pactl` per write instead of two. An unmute asked for by a step
+  the drag has already replaced is still written.
 
 ### Fixed — the bridge stays in mDNS across an avahi restart (control **r78**)
 
