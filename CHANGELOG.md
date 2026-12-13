@@ -6,6 +6,19 @@ All notable changes to Nexus Q Reloaded. Format follows
 
 ## [Unreleased]
 
+## [2.3.0] — 2026-12-13 — Ethernet without Wi-Fi, and a switch for each radio
+
+OTA-only on the v2.1.1 image: `device-google-steelhead` r139,
+`nexusq-control` r80, `nexusq-mqtt` r20, `nexusq-kernel-ota` r12 and the
+kernel 6.18.48-r34 (staged by `nq-kernel-ota` after the System update; every
+other package as in 2.2.0). Tested on the Prague Q: the cable-only setup
+with the Wi-Fi off, the Wi-Fi fallback after the cable was pulled and its
+return, the kernel OTA to r34 with its trial boot and a further reboot (the
+same Ethernet MAC and lease both times), and a full diagnostic sweep
+(`nq-captures/20261213-223319/`). With it the companion app 1.29.0+74
+(Android): the Network section with the switches, and the volume slider
+that holds still while it is dragged (1.28.3).
+
 ### Fixed — eth0 keeps its factory MAC instead of a new random one every boot (kernel **r34**, `nexusq-kernel-ota` **r12**)
 
 The LAN9500A has no EEPROM on this board, so smsc95xx made up a random MAC

@@ -1,33 +1,28 @@
 {
   "schema": 1,
-  "version": "2.2.0",
-  "date": "2026-12-04",
-  "headline": "Set up the Q from its own screen, and a quieter first sound",
+  "version": "2.3.0",
+  "date": "2026-12-13",
+  "headline": "Ethernet without Wi-Fi, and a switch for each radio",
   "items": [
     {
       "icon": "new",
-      "title": "Set up without the app",
-      "text": "Run nexusq-setup in any terminal (ssh or the USB serial console) to set Wi-Fi, name, lights, output, volume and MQTT."
-    },
-    {
-      "icon": "sound",
-      "title": "A gentler first sound",
-      "text": "A freshly installed Q starts its speaker at 30 % instead of full volume, so the setup chime no longer startles."
-    },
-    {
-      "icon": "new",
-      "title": "MQTT without a login",
-      "text": "Brokers without a username or password now work: leave both empty in nexusq-setup, or in the app from 1.28.2."
+      "title": "Ethernet on its own",
+      "text": "A Q on a cable with the Wi-Fi off is found by the app, AirPlay, Spotify Connect and Roon, as it is on Wi-Fi."
     },
     {
       "icon": "wifi",
-      "title": "Safer Wi-Fi changes",
-      "text": "Joining a new network keeps the old one until the new one works, so a mistyped password no longer leaves the Q offline."
+      "title": "Wi-Fi and Bluetooth switches",
+      "text": "Switch either radio off in the app (1.29.0) or in Home Assistant. Wi-Fi comes back by itself if the cable stops carrying your network."
+    },
+    {
+      "icon": "sound",
+      "title": "Smooth volume dragging",
+      "text": "Dragging the volume slider no longer clicks or stutters the music, and the slider holds still under your finger."
     },
     {
       "icon": "fix",
-      "title": "Ready for the December system update",
-      "text": "Wi-Fi, Ethernet and a clean boot survive the system update that brings systemd 263 and wpa_supplicant 2.12."
+      "title": "A cable address that stays",
+      "text": "The Ethernet port keeps its factory MAC address, so the Q gets the same address on the cable after every restart."
     }
   ]
 }

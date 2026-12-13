@@ -11,13 +11,20 @@ what was still open in them is below.
 
 ---
 
-## State of the units — 2026-12-04
+## State of the units — 2026-12-13
 
-| | Prague Q (`steelhead`, 192.168.20.246) | Cottage Q (`nexus-q-sumperak`, cottage LAN only) |
+| | Prague Q (`steelhead`, cable `nexusq.home.arpa` = 192.168.20.230) | Cottage Q (`nexus-q-sumperak`, cottage LAN only) |
 |---|---|---|
-| release | **v2.2.0** by a System update 2026-12-04 (device r138, control r76, systemd 263); before it v2.1.2 + its first OTA job (2026-11-15 23:00: 254 packages, apk-tools 3.0.9, systemd 262.2) with control r73, mqtt r18, rootfs-ab r7 by hand; device r133 and librespot 0.8.0-r100 by hand 2026-11-16 18:52 (full diag clean, `nq-captures/20261116-185433/`); device r134 by `apk add` 2026-11-22 14:23; rootfs slot B committed | v2.1.2, upgraded 2026-11-14 from r117 (the upgrade the 600 s timeout cut, then finished by hand) |
-| kernel | 6.18.48-r33 | not recorded on 2026-11-14 — read `uname -r`; v2.1.x wants r33 through `nq-kernel-ota` |
-| reach | LAN, USB gadget `172.16.43.1`, eth-direct `10.42.0.2` | only from the cottage LAN; the Tailscale hop wants a password not in 1Password |
+| release | **v2.3.0**: device r139, control r80, mqtt r20 and kernel-ota r12 by `apk add` 2026-12-13 (the same builds the repo carries); before it v2.2.0 by a System update 2026-12-04 (device r138, control r76, systemd 263); before it v2.1.2 + its first OTA job (2026-11-15 23:00: 254 packages, apk-tools 3.0.9, systemd 262.2) with control r73, mqtt r18, rootfs-ab r7 by hand; device r133 and librespot 0.8.0-r100 by hand 2026-11-16 18:52 (full diag clean, `nq-captures/20261116-185433/`); device r134 by `apk add` 2026-11-22 14:23; rootfs slot B committed | v2.1.2, upgraded 2026-11-14 from r117 (the upgrade the 600 s timeout cut, then finished by hand) |
+| kernel | 6.18.48-r34 by `nq-kernel-ota` 2026-12-13 (eth0 keeps `f8:8f:ca:20:3e:97`; full diag clean, `nq-captures/20261213-223319/`) | not recorded on 2026-11-14 — read `uname -r`; v2.1.x wants r33 through `nq-kernel-ota` |
+| reach | cable (Kea reservation, Wi-Fi switched off in the app while it is in), USB gadget `172.16.43.1`, eth-direct `10.42.0.2` | only from the cottage LAN; the Tailscale hop wants a password not in 1Password |
+
+**v2.3.0 released 2026-12-13** (OTA-only on the v2.1.1 image):
+device r139, `nexusq-control` r80, `nexusq-mqtt` r20, `nexusq-kernel-ota` r12
+and the kernel 6.18.48-r34 (CHANGELOG `[2.3.0]`); app 1.29.0+74 on Android
+(`app-v1.29.0`, offered in-app). iOS 1.29.0 is not on TestFlight yet (the
+nexusq-ios-release agent, VM 108). The cottage Q takes it as in its section
+below: the System update first, then the kernel.
 
 **v2.2.0 released 2026-12-04** (OTA-only on the v2.1.1 image):
 `device-google-steelhead` r138, `nexusq-control` r76, `nexusq-mqtt` r19,
