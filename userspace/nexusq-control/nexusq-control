@@ -1397,6 +1397,100 @@ class Mixer:
 
     _pct = re.compile(r"(\d{1,3})%")
 
+    # Gap between two queued writes (set_volume_soon). A slider drag sends a
+    # setVolume per step, ~30 a second; each write is two pactl processes and
+    # each one's sink event cost two more in _reconcile_volume. On the Q's two
+    # A9 cores that took all the CPU, and every player underran (Sendspin's
+    # "Lost sync" clicks, measured 2026-12-12: 15 in a 4 s burst).
+    WRITE_GAP_S = 0.05
+
+    def __init__(self):
+        self._cv = threading.Condition()
+        self._target = None  # (sink, pct): the newest level not written yet
+        self._writing = False
+        self._worker = None
+        self.on_idle = None  # called once a run of queued writes is done
+
+    def busy(self):
+        """True while a queued level is waiting or being written: PulseAudio
+        then still shows an older level than the one the bridge reported."""
+        with self._cv:
+            return self._target is not None or self._writing
+
+    def set_volume_soon(self, sink, pct):
+        """Queue the level and return at once (unmutes, as set_volume). Levels
+        queued faster than they can be written are coalesced: only the newest
+        is written, so a drag costs a handful of writes, not one per step."""
+        if not sink:
+            return
+        pct = max(0, min(100, int(pct)))
+        with self._cv:
+            if self._worker is None:
+                worker = threading.Thread(target=self._write_loop, daemon=True)
+                try:
+                    worker.start()
+                except RuntimeError as e:  # no thread to be had: write it here
+                    log("volume writer not started:", e)
+                    started = False
+                else:
+                    self._worker = worker
+                    started = True
+            else:
+                started = True
+            if started:
+                self._target = (sink, pct)
+                self._cv.notify()
+        if not started:
+            self.set_volume(sink, pct)
+
+    def _write_loop(self):
+        while True:
+            with self._cv:
+                while self._target is None:
+                    self._cv.wait()
+                sink, pct = self._target
+                self._target = None
+                self._writing = True
+            try:
+                self._write(sink, pct, True)
+            finally:
+                more = self._done_writing()
+            if more:
+                time.sleep(self.WRITE_GAP_S)
+
+    def _done_writing(self):
+        """A write is over. Returns whether a level is still queued; when none
+        is, the queue has drained, and on_idle is told -- whoever wrote last,
+        the writer or a _flush, so the bridge always gets to read the sink it
+        held off reading."""
+        with self._cv:
+            self._writing = False
+            more = self._target is not None
+            self._cv.notify_all()
+        if not more:
+            cb = self.on_idle
+            if cb:
+                try:
+                    cb()
+                except Exception as e:  # noqa: BLE001
+                    log("volume idle callback failed:", e)
+        return more
+
+    def _flush(self):
+        """Write a queued level now, so a direct write never lands under it
+        (a mute must not be undone by an older queued unmute)."""
+        with self._cv:
+            while self._writing:
+                self._cv.wait()
+            target, self._target = self._target, None
+            if target:
+                self._writing = True
+        if target:
+            try:
+                self._write(target[0], target[1], True)
+            finally:
+                self._done_writing()
+
     def get(self, sink):
         """Return (volume 0..100, muted) for `sink`, or (None, None) on failure."""
         if not sink:
@@ -1420,7 +1514,10 @@ class Mixer:
         which must never un-mute the amplifier."""
         if not sink:
             return
-        pct = max(0, min(100, int(pct)))
+        self._flush()
+        self._write(sink, max(0, min(100, int(pct))), unmute)
+
+    def _write(self, sink, pct, unmute):
         try:
             _pactl("set-sink-volume", sink, f"{pct}%")
             if unmute:
@@ -1431,6 +1528,7 @@ class Mixer:
     def set_muted(self, sink, muted):
         if not sink:
             return
+        self._flush()
         try:
             _pactl("set-sink-mute", sink, "1" if muted else "0")
         except Exception as e:  # noqa: BLE001
@@ -1721,6 +1819,9 @@ SERVICES = [
     {"id": "airplay", "unit": "shairport-sync.service", "name": "AirPlay", "vendor_on": True},
     {"id": "roon", "unit": "roon.service", "name": "Roon", "vendor_on": False},
     {"id": "usbaudio", "unit": "nexusq-uac2-in.service", "name": "USB Audio", "vendor_on": False},
+    # Music Assistant's own protocol (device r139). Default-on like AirPlay,
+    # since Music Assistant is what it is for.
+    {"id": "sendspin", "unit": "sendspin.service", "name": "Sendspin (Music Assistant)", "vendor_on": True},
 ]
 _SERVICE_BY_ID = {s["id"]: s for s in SERVICES}
 
@@ -2279,6 +2380,13 @@ def diag_is_on(st, now):
 # The binary each launcher finally execs, as /proc/<pid>/comm shows it.
 DIAG_EXE = {"spotify": "librespot", "airplay": "shairport-sync"}
 
+# The services StaleUserServices restarts after an update replaced their
+# binary. sendspin is here but not in DIAG_SERVICES: the bridge has no
+# now-playing for it, so only the PulseAudio-stream check that this restarter
+# makes (and the diagnostics mode does not) can tell that it is playing.
+STALE_SERVICES = DIAG_SERVICES + ("sendspin",)
+STALE_EXE = {**DIAG_EXE, "sendspin": "sendspin-cli"}
+
 
 def _proc_diag(unit, exe):
     """What the RUNNING unit was started with: True (verbose), False, "starting"
@@ -2525,9 +2633,9 @@ class StaleUserServices:
     def step(self):
         """One pass. Returns how long to sleep before the next, or None."""
         waiting = False
-        for sid in DIAG_SERVICES:
+        for sid in STALE_SERVICES:
             unit = _SERVICE_BY_ID[sid]["unit"]
-            if self.stale(unit, DIAG_EXE[sid]) is not True:
+            if self.stale(unit, STALE_EXE[sid]) is not True:
                 continue
             waiting = True
             last = self.restarted_at(unit)
@@ -5259,6 +5367,11 @@ class Bridge:
     def __init__(self):
         self.pulse = Pulse()
         self.mixer = Mixer()
+        # The last queued write is done: read the sink once more, for a knob
+        # turn or other change that _reconcile_volume let pass meanwhile.
+        # On a thread of its own: the reconcile may broadcast, and a client
+        # whose socket has stopped draining must not stall the volume writer.
+        self.mixer.on_idle = lambda: threading.Thread(target=self._reconcile_volume, daemon=True).start()
         self.lock = threading.Lock()
         # source id -> transport backend (see transport_for / dispatch_transport).
         # Empty until a backend registers itself, which is deliberate: an absent
@@ -5611,11 +5724,17 @@ class Bridge:
         first PulseAudio of a boot and any PulseAudio restart -- because a
         change made while nobody was subscribed produces no event of its own.
         """
+        if self.mixer.busy():
+            # An app level is queued (Mixer.set_volume_soon): PulseAudio still
+            # shows an older one, which must not be taken back over the app's.
+            # on_idle reconciles once the queue has drained.
+            return False
         sink = self._active_sink()
         if not sink:
             return False
         vol, muted = self.mixer.get(sink)
-        if vol is None:
+        if vol is None or self.mixer.busy():
+            # (again: a level may have been queued while get() ran)
             return False
         muted = bool(muted)
         with self.lock:
@@ -6010,10 +6129,12 @@ class Bridge:
         if method == "setVolume":
             vol = max(0, min(100, int(p.get("volume", vol))))
             muted = False
-            self.mixer.set_volume(sink, vol)  # implies unmute
+            # Queued, not written here: a slider drag sends one per step (see
+            # Mixer.WRITE_GAP_S). Implies unmute, as set_volume does.
+            self.mixer.set_volume_soon(sink, vol)
         elif method == "adjustVolume":
             vol = max(0, min(100, vol + int(p.get("steps", 0))))
-            self.mixer.set_volume(sink, vol)
+            self.mixer.set_volume_soon(sink, vol)
         elif method == "setMuted":
             muted = bool(p.get("muted", False))
             self.mixer.set_muted(sink, muted)

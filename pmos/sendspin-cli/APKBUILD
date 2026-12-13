@@ -1,0 +1,98 @@
+# Contributor: Jarrett V <219295+jarrettv@users.noreply.github.com>
+# Maintainer: Petr Parkan Janda <petronijus@bastla.com>
+#
+# sendspin-cli: the reference headless Sendspin player (Open Home Foundation,
+# https://www.sendspin-audio.com/), so Music Assistant can stream to the Q over
+# its native protocol: lossless FLAC, with timing and multi-room sync done by
+# the server.
+#
+# WHY (measured 2026-12-12 on a contributor's Q, v2.1.1 + the 2.2.0 System update,
+# docs/2026-12-12-sendspin-player.md): Music Assistant reaches the Q over AirPlay
+# 1, which hands shairport-sync 44.1 kHz/16-bit ALAC. shairport-sync used ~20 %
+# of a core with soxr, and with its default 0.2 s backend buffer the ALSA->pulse
+# write ran dry in bursts (audible pops) until the buffer went to 1.0 s; a short
+# blip at the start of every stream remained. sendspin-cli on the same unit and
+# the same Music Assistant played FLAC 44.1 kHz/24-bit at ~7 % of a core, with
+# no underrun and no start blip heard.
+#
+# Not packaged in Alpine. It is built here from the v1.0.1 release tarball;
+# CMake fetches the pinned sendspin-cpp v0.10.0 and its dependencies (IXWebSocket,
+# noise-c, ArduinoJson, micro-flac, micro-opus) at configure time, hence `net`,
+# as for librespot's cargo crates. Built without the TUI (FTXUI), PortAudio,
+# PipeWire and the unit tests (googletest), none of which the Q uses.
+#
+# 0001 (ours, to be offered upstream): --alsa-mixer attached only hw:<card>, so
+# it could not drive nexusq_vol, the ALSA control that librespot and
+# shairport-sync share (docs/2026-09-27-one-volume.md). It now falls back to the
+# name as a CTL device of its own.
+#
+# The unit, the launcher and the firewall drop-in are device-google-steelhead's
+# (sendspin.service, sendspin-nexusq, 63_sendspin.nft), like librespot's and
+# shairport-sync's; upstream's own systemd units are dropped in package().
+pkgname=sendspin-cli
+pkgver=1.0.1
+pkgrel=0
+pkgdesc="Headless Sendspin audio player (Nexus Q build: --alsa-mixer accepts a CTL device)"
+url="https://github.com/Sendspin/sendspin-cpp-cli"
+arch="all"
+# Apache-2.0: the player, sendspin-cpp, micro-flac, micro-opus. Linked in
+# statically from FetchContent as well: IXWebSocket and the opus that
+# micro-opus carries (BSD-3-Clause), noise-c and ArduinoJson (MIT).
+license="Apache-2.0 AND BSD-3-Clause AND MIT"
+subpackages="$pkgname-doc"
+# git: FetchContent clones every dependency (GIT_REPOSITORY, with submodules).
+makedepends="cmake samurai git linux-headers alsa-lib-dev avahi-dev"
+source="sendspin-cpp-cli-$pkgver.tar.gz::https://github.com/Sendspin/sendspin-cpp-cli/archive/v$pkgver.tar.gz
+	0001-alsa-let-alsa-mixer-name-an-ALSA-CTL-device.patch
+	"
+builddir="$srcdir/sendspin-cpp-cli-$pkgver"
+# net: CMake FetchContent (see above). !check: the unit tests need googletest,
+# fetched too; they run on a host with `cmake -B build && ctest --test-dir build`.
+options="!check net"
+
+build() {
+	# Gate: default_prepare already fails when the patch does not apply; this
+	# catches a rebase that applies but leaves the hw:-only attach in place.
+	grep -q 'snd_mixer_attach(\*handle, card.c_str())' src/alsa_sink.cpp || {
+		echo "sendspin-cli: --alsa-mixer cannot open a CTL device (0001 missing)" >&2
+		return 1
+	}
+
+	cmake -B build -G Ninja \
+		-DCMAKE_BUILD_TYPE=MinSizeRel \
+		-DCMAKE_INSTALL_PREFIX=/usr \
+		-DSENDSPIN_CLI_WITH_ALSA=ON \
+		-DSENDSPIN_CLI_WITH_MDNS=ON \
+		-DSENDSPIN_CLI_WITH_PORTAUDIO=OFF \
+		-DSENDSPIN_CLI_WITH_PULSE=OFF \
+		-DSENDSPIN_CLI_WITH_PIPEWIRE=OFF \
+		-DSENDSPIN_CLI_WITH_TUI=OFF \
+		-DSENDSPIN_CLI_BUILD_TESTS=OFF
+	cmake --build build
+
+	# Both back ends are optional to CMake, which only prints a STATUS line
+	# when a header is missing: a player built without them would play to no
+	# ALSA device, or play where nobody can discover it.
+	local lib
+	for lib in libasound.so libdns_sd.so; do
+		grep -aq "$lib" build/sendspin-cli || {
+			echo "sendspin-cli: built without $lib" >&2
+			return 1
+		}
+	done
+}
+
+package() {
+	# The player's own component only: a plain install also stages what the
+	# fetched dependencies install (ArduinoJson's and IXWebSocket's headers,
+	# static library, CMake and pkg-config files).
+	DESTDIR="$pkgdir" cmake --install build --component sendspin-cli
+	# The device package ships its own user unit; upstream's would be a second
+	# player on the same port.
+	rm -rf "$pkgdir"/usr/lib/systemd "$pkgdir"/usr/lib/sysusers.d
+}
+
+sha512sums="
+b3a0274c8b82a6acd2ac1c5cef357c3b0a8d707fcf98248c2e1bdba80373a2bf293dd41f5d2fa7b93f10fa4e44aca547be754b723492986606907c55ad66f777  sendspin-cpp-cli-1.0.1.tar.gz
+22f5671df37274e7256a594296b4b104e25f302ebab380ed45bc7a163b282ebeaf9ae88bab36270114528e03530da90615809182d79e897b495f99b422a32223  0001-alsa-let-alsa-mixer-name-an-ALSA-CTL-device.patch
+"

@@ -1,0 +1,73 @@
+#!/bin/sh
+# sendspin-cli (Sendspin, Music Assistant's own protocol) as a PulseAudio INPUT
+# for the Nexus Q -- the third player beside librespot-nexusq and
+# shairport-nexusq, built the same way: a USER unit in the uid-10000 session,
+# so it shares that session's PulseAudio, and the device name from
+# /etc/nexusq/device.json (nexusq-setupd's setName), "Nexus Q" before setup.
+#
+# Why a third player when Music Assistant already reaches the Q over AirPlay:
+# docs/2026-12-12-sendspin-player.md. In short, lossless FLAC at ~7 % of a core
+# instead of ALAC at ~20 %, and the server keeps the Q in sync with its other
+# players.
+set -e
+
+# PulseAudio first: the volume goes through the nexusq_vol control (as
+# librespot's and shairport's do), which needs PA answering when the mixer is
+# opened at start.
+. /usr/lib/nexusq/nq-pulse.sh
+wait_for_pulse || { echo "sendspin-nexusq: PulseAudio is not answering after 30 s" >&2; exit 1; }
+
+# Never let a missing or corrupt identity file block playback.
+NQ_NAME="$(python3 - <<'PY' 2>/dev/null || echo "Nexus Q"
+import json
+print(json.load(open("/etc/nexusq/device.json"))["name"])
+PY
+)"
+[ -n "$NQ_NAME" ] || NQ_NAME="Nexus Q"
+
+# Debug logging when started during diagnostics mode. Not in the bridge's
+# DIAG_SERVICES (it has no now-playing for Sendspin to wait on), so the mode
+# does not restart a running player into it.
+LOG=info
+if nq-diag active 2>/dev/null; then
+	LOG=debug
+	echo "sendspin-nexusq: diagnostics mode -- debug logging ($(nq-diag status))" >&2
+fi
+
+# -o alsa:pulse            into PulseAudio through the ALSA `pulse` PCM, like
+#                          librespot (--device pulse) and shairport-sync.
+# --alsa-mixer nexusq_vol:Master, --alsa-mixer-curve cubic
+#                          one volume (docs/2026-09-27-one-volume.md): Music
+#                          Assistant's slider moves the PulseAudio default sink,
+#                          the same volume as the app, the dome and Spotify.
+#                          sendspin-cli reads the control at start, so a restart
+#                          never moves the volume. Needs pmos/sendspin-cli 0001.
+# --audio-format flac:48000:24:2,...
+#                          the sink runs at 48 kHz (50-nexusq-48k.conf), so 48 kHz
+#                          is listed first. A preference, not a limit: every other
+#                          format stays on offer, and Music Assistant 2.10.16 still
+#                          sent a 44.1 kHz file as FLAC 44.1 kHz/24-bit, which
+#                          PulseAudio then resamples on the Q.
+# --port 8928              Sendspin's player port; opened by 63_sendspin.nft.
+#                          The player advertises _sendspin._tcp through avahi and
+#                          the server connects in (the spec's preferred mode).
+# --allow-unpaired         the same trust as AirPlay 1 and Spotify zeroconf on the
+#                          Q: anyone on the LAN can play. A paired setup needs the
+#                          player's pairing code (`sendspin-cli status`) to reach
+#                          the user; until the app can show it, pairing would make
+#                          the player unusable for anyone without ssh.
+# --manufacturer/--product-name
+#                          what Music Assistant shows as the device model.
+# The state (identity keypair, client id, pairings, output delay) is in
+# ~/.local/state/sendspin-cli, so the player keeps its id across restarts and
+# reboots and Music Assistant keeps one entry for it. Not yet across a reflash:
+# it is not in nq-persist's store.
+exec /usr/bin/sendspin-cli \
+	-n "$NQ_NAME" \
+	-o alsa:pulse \
+	--alsa-mixer nexusq_vol:Master --alsa-mixer-curve cubic \
+	--audio-format flac:48000:24:2,flac:48000:16:2,pcm:48000:24:2 \
+	--port 8928 \
+	--allow-unpaired \
+	--manufacturer Google --product-name "Nexus Q" \
+	-d "$LOG"

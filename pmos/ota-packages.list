@@ -101,3 +101,8 @@ librespot
 # docs/gpu-sgx540/route-a-musl-2026-10-12.md
 nexusq-sgx
 nexusq-sgx-mesa
+
+# Added 2026-12-12 (device r139 depends on it): the Sendspin player for Music
+# Assistant (pmos/sendspin-cli/APKBUILD). Not in any Alpine repository, so a
+# box in the field could not resolve device r139 without it.
+sendspin-cli

@@ -77,7 +77,8 @@ for apkbuild in \
     "$SRC/pmos/speexdsp/APKBUILD" \
     "$SRC/pmos/shairport-sync/APKBUILD" \
     "$SRC/pmos/alsa-utils/APKBUILD" \
-    "$SRC/pmos/librespot/APKBUILD"; do
+    "$SRC/pmos/librespot/APKBUILD" \
+    "$SRC/pmos/sendspin-cli/APKBUILD"; do
     pkg=$(basename "$(dirname "$apkbuild")")
     echo "--- $pkg ---"
     if [ ! -f "$apkbuild" ]; then
@@ -519,6 +520,15 @@ mkdir -p "$LIBRESPOT_DIR"
 cp "$SRC/pmos/librespot/APKBUILD"                         "$LIBRESPOT_DIR/"
 cp "$SRC"/pmos/librespot/*.patch                          "$LIBRESPOT_DIR/"
 echo "  Installed: librespot (connection-drop override -> main/librespot)"
+
+# sendspin-cli: the Sendspin (Music Assistant) player. Not in Alpine, so not an
+# override: a new aport, the release tarball plus one patch (--alsa-mixer accepts
+# a CTL device, for nexusq_vol). See pmos/sendspin-cli/APKBUILD.
+SENDSPIN_DIR="$PMAPORTS/main/sendspin-cli"
+mkdir -p "$SENDSPIN_DIR"
+cp "$SRC/pmos/sendspin-cli/APKBUILD"                      "$SENDSPIN_DIR/"
+cp "$SRC"/pmos/sendspin-cli/*.patch                       "$SENDSPIN_DIR/"
+echo "  Installed: sendspin-cli (Sendspin player -> main/sendspin-cli)"
 
 NEXUSQKOTA_DIR="$PMAPORTS/main/nexusq-kernel-ota"
 mkdir -p "$NEXUSQKOTA_DIR"
@@ -1660,6 +1670,32 @@ else
     grep -n "ERROR\|error:\|error\[\|FAILED\|librespot:" "$WORK/log.txt" 2>/dev/null | tail -30
     echo ""
     echo "  Refusing to continue: every fix is in the build, or it is not a fix."
+    exit 1
+fi
+
+echo ""
+echo "=== Phase 7c10: Build sendspin-cli (Sendspin / Music Assistant player) ==="
+set +e
+# MUST run before Phase 8: device-google-steelhead depends= sendspin-cli, which
+# no Alpine repository carries, so without it the rootfs install fails.
+pmbootstrap $_ucross build sendspin-cli --arch armv7 --force 2>&1
+SENDSPIN_RC=$?
+set -e
+echo "=== sendspin-cli build exit code: $SENDSPIN_RC ==="
+if [ $SENDSPIN_RC -eq 0 ]; then
+    # pkgrel-EXACT, same reason as speexdsp.
+    _ssp_pv=$(sed -n 's/^pkgver=//p' "$SRC/pmos/sendspin-cli/APKBUILD" | head -1)
+    _ssp_pr=$(sed -n 's/^pkgrel=//p' "$SRC/pmos/sendspin-cli/APKBUILD" | head -1)
+    SENDSPIN_APK=$(find "$WORK/packages" -name "sendspin-cli-${_ssp_pv}-r${_ssp_pr}.apk" -print -quit 2>/dev/null)
+    if [ -n "$SENDSPIN_APK" ]; then
+        cp "$SENDSPIN_APK" /tmp/output/ && echo "  Exported: $(basename "$SENDSPIN_APK")"
+    else
+        echo "  FATAL: sendspin-cli built but the pkgrel-exact apk is not under $WORK/packages."
+        exit 1
+    fi
+else
+    echo "  # sendspin-cli FAILED TO BUILD; device-google-steelhead depends on it."
+    grep -n "ERROR\|error:\|FAILED\|sendspin-cli:" "$WORK/log.txt" 2>/dev/null | tail -30
     exit 1
 fi
 

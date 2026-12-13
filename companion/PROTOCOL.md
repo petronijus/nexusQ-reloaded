@@ -826,10 +826,11 @@ service can't attach to the uid-10000 user journal — `journalctl --machine …
 
 Service ids → units: `spotify` → `librespot.service`, `airplay` →
 `shairport-sync.service`, `roon` → `roon.service`, `usbaudio` →
-`nexusq-uac2-in.service` (the UAC2 USB-DAC loopback; **post-v1.11.0**). (The HDMI
+`nexusq-uac2-in.service` (the UAC2 USB-DAC loopback; **post-v1.11.0**), `sendspin` →
+`sendspin.service` (Music Assistant's Sendspin player; **control r78+**). (The HDMI
 desktop stays on its own §10 `setDesktop` — a system unit with different,
-non-persistent semantics.) Each entry carries a **`vendor_on`** flag: `spotify` and
-`airplay` are vendor-default-ON; `roon` and `usbaudio` are default-OFF (see §11.2).
+non-persistent semantics.) Each entry carries a **`vendor_on`** flag: `spotify`,
+`airplay` and `sendspin` are vendor-default-ON; `roon` and `usbaudio` are default-OFF (see §11.2).
 
 ### 11.1 `on` is `is-active`, not `is-enabled`
 

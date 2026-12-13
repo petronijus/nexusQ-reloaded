@@ -23,6 +23,7 @@ import importlib.machinery
 import importlib.util
 import os
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -96,6 +97,13 @@ class FakeMixer:
     def set_muted(self, sink, muted):
         self.writes.append(("muted", muted))
         self.muted = muted
+
+    def busy(self):
+        return False  # writes land at once here: nothing is ever queued
+
+    def set_volume_soon(self, sink, pct):
+        # the real Mixer queues this for its writer; here it lands at once
+        self.set_volume(sink, pct)
 
 
 class FakeFollow:
@@ -295,6 +303,93 @@ class TestRelativeCommandsNeverGuess(Patched):
             b._volume_cmd("adjustVolume", {"steps": 2})
         self.assertEqual(cm.exception.code, "unavailable")
         self.assertEqual(mixer.writes, [])
+
+
+class TestQueuedWrites(unittest.TestCase):
+    """The real Mixer's writer: a slider drag must not cost a pactl per step."""
+
+    def setUp(self):
+        self.calls = []
+        self.gate = threading.Event()  # holds the first write, as a slow pactl would
+        self.gate.set()
+        self.entered = threading.Event()  # a write has reached pactl
+        self.delay = 0.0  # every pactl's own time, as on the Q's A9
+
+        def pactl(*args, timeout=4):
+            self.entered.set()
+            self.gate.wait(5)
+            time.sleep(self.delay)
+            self.calls.append(args)
+            return mock.Mock(returncode=0, stdout="", stderr="")
+
+        p = mock.patch.object(MOD, "_pactl", pactl)
+        p.start()
+        self.addCleanup(p.stop)
+        self.mixer = MOD.Mixer()
+        self.idle = threading.Event()
+        self.mixer.on_idle = self.idle.set
+
+    def volumes(self):
+        return [a[2] for a in self.calls if a[0] == "set-sink-volume"]
+
+    def test_a_drag_is_coalesced_to_the_newest_level(self):
+        self.gate.clear()
+        for v in range(10, 40):
+            self.mixer.set_volume_soon("sink", v)
+        self.assertTrue(self.mixer.busy())
+        self.gate.set()
+        self.assertTrue(self.idle.wait(5))
+        written = self.volumes()
+        self.assertLessEqual(len(written), 2)  # the first step, then the newest
+        self.assertEqual(written[-1], "39%")
+        self.assertFalse(self.mixer.busy())
+
+    def test_queued_writes_unmute(self):
+        self.mixer.set_volume_soon("sink", 20)
+        self.assertTrue(self.idle.wait(5))
+        self.assertIn(("set-sink-mute", "sink", "0"), self.calls)
+
+    def test_a_mute_is_not_undone_by_a_queued_level(self):
+        self.gate.clear()
+        self.mixer.set_volume_soon("sink", 20)
+        self.assertTrue(self.entered.wait(5))  # the writer holds 20
+        self.mixer.set_volume_soon("sink", 25)
+        self.gate.set()
+        self.mixer.set_muted("sink", True)
+        self.assertTrue(self.idle.wait(5))
+        mutes = [a[2] for a in self.calls if a[0] == "set-sink-mute"]
+        self.assertEqual(mutes[-1], "1")
+        self.assertEqual(self.volumes()[-1], "25%")
+
+    def test_idle_is_told_when_a_flush_drains_the_queue(self):
+        # the writer writes 20 and sleeps its gap; a mute's _flush takes 25
+        # meanwhile. Whoever empties the queue tells on_idle, or the sink is
+        # never read back after the reconciles it held off.
+        self.delay = 0.04
+        self.gate.clear()
+        self.mixer.set_volume_soon("sink", 20)
+        self.assertTrue(self.entered.wait(5))
+        self.mixer.set_volume_soon("sink", 25)
+        self.gate.set()
+        time.sleep(0.05)  # into the writer's WRITE_GAP_S sleep
+        self.mixer.set_muted("sink", True)
+        self.assertTrue(self.idle.wait(2))
+        self.assertFalse(self.mixer.busy())
+
+    def test_no_writer_thread_writes_at_once(self):
+        with mock.patch.object(MOD.threading.Thread, "start", side_effect=RuntimeError("can't start new thread")):
+            self.mixer.set_volume_soon("sink", 33)
+        self.assertEqual(self.volumes(), ["33%"])
+        self.assertFalse(self.mixer.busy())  # the knob must still reconcile
+
+    def test_reconcile_waits_for_the_queue(self):
+        pulse = FakePulse(up=True, default=SPEAKER)
+        mixer = FakeMixer(pulse, level=30)
+        b = Bridge(pulse, mixer, volume=50, muted=False, output="speaker")
+        mixer.busy = lambda: True  # PA still shows 30; the app has asked for 50
+        self.assertFalse(b._reconcile_volume())
+        self.assertEqual(b.state["volume"], 50)
+        self.assertEqual(b.sent, [])
 
 
 if __name__ == "__main__":
