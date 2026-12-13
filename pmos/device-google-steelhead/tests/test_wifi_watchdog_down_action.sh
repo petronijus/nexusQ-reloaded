@@ -54,6 +54,24 @@ check 60 99 4 leave    "need-auth"
 check 70 99 4 leave    "ip-config — associated, DHCP running (the nogw wedge is the assoc branch's job)"
 check 110 99 4 leave   "deactivating — a heal or a user is mid-flight"
 
+echo "=== no Wi-Fi profile: an Ethernet-only Q (GitHub #11) ==="
+# With no 802-11-wireless profile there is nothing to connect to: wlan0 sits in
+# 30/disconnected forever, and a reconnect -> failed -> chip reset ladder would
+# power-cycle the BCM4330 every few minutes on a Q that is happily on Ethernet.
+checkp() {  # checkp <nm-state> <downs> <threshold> <has-profile> <expected> <why>
+    local got; got="$(down_action "$1" "$2" "$3" "$4")"
+    if [ "$got" = "$5" ]; then
+        PASS=$((PASS+1)); printf '  \033[32mPASS\033[0m  nm=%-4s downs=%-2s profile=%-3s -> %-9s %s\n' "$1" "$2" "$4" "$got" "$6"
+    else
+        FAIL=$((FAIL+1)); printf '  \033[31mFAIL\033[0m  nm=%-4s downs=%-2s profile=%-3s -> %-9s (expected %s) %s\n' "$1" "$2" "$4" "$got" "$5" "$6"
+    fi
+}
+checkp 30 9 4 no  leave     "disconnected, no profile: nothing to reconnect to"
+checkp 120 9 4 no leave     "failed, no profile: same"
+checkp 30 4 4 yes reconnect "a profile exists: the stranded case is still ours"
+checkp 30 2 4 yes wait      "a profile exists, under the threshold"
+checkp 30 4 4 ''  reconnect "profile unknown (nmcli did not answer): behave as before"
+
 echo "=== the threshold is a parameter, not a constant ==="
 check 30 2 2 reconnect "a lower threshold reconnects sooner"
 check 30 2 3 wait      "and a higher one waits"

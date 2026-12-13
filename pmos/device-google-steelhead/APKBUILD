@@ -3,7 +3,7 @@
 pkgname=device-google-steelhead
 pkgdesc="Google Nexus Q"
 pkgver=1.0
-pkgrel=138
+pkgrel=139
 url="https://postmarketos.org"
 license="MIT"
 arch="armv7"
@@ -130,6 +130,7 @@ source="
 	20-nexusq-nsresourced-off.preset
 	20-nexusq-oomd-off.preset
 	10-nexusq-random-seed-credit.conf
+	10-nexusq-wifi-on-at-boot.conf
 	bluetooth-confdir-mode.conf
 	pulse-client-no-autospawn.conf
 	50-nexusq-48k.conf
@@ -155,6 +156,7 @@ source="
 	librespot-nexusq
 	nq-diag
 	nq-pulse.sh
+	nq-lan.sh
 	85-nexusq-zeroconf-rebind
 	shairport-sync.service
 	shairport-nexusq
@@ -341,6 +343,10 @@ package() {
 	# (see the drop-in's header).
 	install -Dm644 "$srcdir"/10-nexusq-random-seed-credit.conf \
 		"$pkgdir"/usr/lib/systemd/system/systemd-random-seed.service.d/10-nexusq-random-seed-credit.conf
+	# Every boot starts with Wi-Fi on: the app's Wi-Fi switch (control r80)
+	# must never outlive the bridge that guards it (see the drop-in's header).
+	install -Dm644 "$srcdir"/10-nexusq-wifi-on-at-boot.conf \
+		"$pkgdir"/usr/lib/systemd/system/NetworkManager.service.d/10-nexusq-wifi-on-at-boot.conf
 	# Same mechanism for systemd-oomd: the largest idle CPU consumer, guarding
 	# nothing this appliance meets (see the .preset header for the numbers).
 	install -Dm644 "$srcdir"/20-nexusq-oomd-off.preset \
@@ -610,6 +616,9 @@ package() {
 	# PulseAudio helpers the launchers source (roon-nexusq, librespot-nexusq):
 	# the wait for PA to answer, and the sink's current volume (r117).
 	install -Dm644 "$srcdir"/nq-pulse.sh "$pkgdir"/usr/lib/nexusq/nq-pulse.sh
+	# The home-network interfaces (wlan0, eth0) and their addresses, for
+	# librespot-nexusq and the zeroconf rebind dispatcher (r139, GitHub #11).
+	install -Dm644 "$srcdir"/nq-lan.sh "$pkgdir"/usr/lib/nexusq/nq-lan.sh
 	# librespot 0.8.0 takes only an ADDRESS for --zeroconf-interface, captured
 	# once at start, so a DHCP move leaves it announcing on an address that no
 	# longer exists -- alive, listening, and invisible to every Spotify client,
@@ -806,8 +815,9 @@ package() {
 	# and the local first-run wizard runs, until a setup has finished in the
 	# app, on the console, on the desktop or in a terminal. Kept like the rest,
 	# so a flash of a set-up Q does not bring the wizard back.
+	# r139: radios.json, the app's Wi-Fi and Bluetooth switches (control r80).
 	for f in theme.json ring.json eq.json eq-presets.json brightness.json \
-			scene.json output.json volume.json setup.json; do
+			scene.json output.json volume.json setup.json radios.json; do
 		ln -s "/var/lib/nexusq/persist/settings/$f" "$pkgdir/etc/nexusq/$f"
 	done
 	install -dm755 "$pkgdir"/var/lib/nexusq
@@ -878,6 +888,7 @@ SKIP  10-nexusq-ntp-by-ip.conf
 SKIP  20-nexusq-nsresourced-off.preset
 SKIP  20-nexusq-oomd-off.preset
 SKIP  10-nexusq-random-seed-credit.conf
+SKIP  10-nexusq-wifi-on-at-boot.conf
 SKIP  bluetooth-confdir-mode.conf
 SKIP  pulse-client-no-autospawn.conf
 SKIP  50-nexusq-48k.conf
@@ -899,6 +910,7 @@ SKIP  librespot.service
 SKIP  librespot-nexusq
 SKIP  nq-diag
 SKIP  nq-pulse.sh
+SKIP  nq-lan.sh
 SKIP  85-nexusq-zeroconf-rebind
 SKIP  shairport-sync.service
 SKIP  shairport-nexusq

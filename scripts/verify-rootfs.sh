@@ -410,7 +410,7 @@ say "=== 11. everything the app sets lives in the persist store (device r116/r12
 for f in etc/nexusq/theme.json etc/nexusq/ring.json etc/nexusq/eq.json \
          etc/nexusq/eq-presets.json etc/nexusq/brightness.json etc/nexusq/scene.json \
          etc/nexusq/output.json etc/nexusq/volume.json etc/nexusq/setup.json \
-         var/lib/nexusq/diagnostics.json; do
+         etc/nexusq/radios.json var/lib/nexusq/diagnostics.json; do
     want="/var/lib/nexusq/persist/settings/$(basename "$f")"
     if [ -L "$MNT/$f" ] && [ "$(readlink "$MNT/$f")" = "$want" ]; then
         ok "/$f -> the store"

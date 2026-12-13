@@ -168,6 +168,42 @@ cat /etc/modprobe.d/brcmfmac-no-p2p.conf")
 check "without .apk-new: exits 0" "$out" "^rc 0$"
 check "without .apk-new: the file is untouched" "$out" "^options brcmfmac feature_disable=8208$"
 
+echo "=== 9. r139: avahi's allow-interfaces=wlan0 is widened to eth0 (GitHub #11) ==="
+out=$(run_case "
+mkdir -p /etc/avahi
+printf '[server]\\nallow-interfaces=wlan0\\nuse-ipv6=no\\n' > /etc/avahi/avahi-daemon.conf
+sh /post; echo \"rc \$?\"
+cat /etc/avahi/avahi-daemon.conf")
+check "exits 0" "$out" "^rc 0$"
+check "the older units' line is widened" "$out" "^allow-interfaces=wlan0,eth0$"
+check "the rest of the file is kept" "$out" "^use-ipv6=no$"
+out=$(run_case "
+mkdir -p /etc/avahi
+printf '[server]\\nallow-interfaces=wlan0,br0\\n' > /etc/avahi/avahi-daemon.conf
+sh /post; echo \"rc \$?\"
+cat /etc/avahi/avahi-daemon.conf")
+check "a hand-chosen value: exits 0" "$out" "^rc 0$"
+check "a hand-chosen value is left alone" "$out" "^allow-interfaces=wlan0,br0$"
+out=$(run_case "
+mkdir -p /etc/avahi /run/systemd/system /fakebin
+printf '[server]\\nallow-interfaces=wlan0\\n' > /etc/avahi/avahi-daemon.conf
+printf '#!/bin/sh\\necho \"\$*\" >> /tmp/systemctl.log\\n' > /fakebin/systemctl
+chmod +x /fakebin/systemctl
+PATH=/fakebin:\$PATH sh /post; echo \"rc \$?\"
+cat /tmp/systemctl.log")
+check "on a live box: exits 0" "$out" "^rc 0$"
+check "on a live box: avahi is restarted to read the new list" "$out" "^try-restart avahi-daemon.service$"
+check "on a live box: nftables is reloaded for the new drop-ins" "$out" "^reload nftables.service$"
+out=$(run_case "
+mkdir -p /etc/avahi /run/systemd/system /fakebin
+printf '[server]\\nallow-interfaces=wlan0\\n' > /etc/avahi/avahi-daemon.conf
+printf '#!/bin/sh\\necho \"\$*\" >> /tmp/systemctl.log\\n[ \"\$1\" = is-active ] && exit 3\\nexit 0\\n' > /fakebin/systemctl
+chmod +x /fakebin/systemctl
+PATH=/fakebin:\$PATH sh /post; echo \"rc \$?\"
+cat /tmp/systemctl.log")
+check "nftables not running: exits 0" "$out" "^rc 0$"
+check "nftables not running: no reload starts it" "$(printf '%s' "$out" | grep -c '^reload nftables' || true)" "^0$"
+
 echo
 echo "================ $PASS passed, $FAIL failed ================"
 [ "$FAIL" -eq 0 ]

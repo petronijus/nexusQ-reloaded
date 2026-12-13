@@ -1,5 +1,5 @@
 #!/usr/sbin/nft -f
-# Roon (RAAT) on the WiFi LAN. Input policy is default-drop; every port here was
+# Roon (RAAT) on the home LAN (Wi-Fi or Ethernet). Input policy is default-drop; every port here was
 # MEASURED live against a real Roon Core 2026-07-17 (packet-by-packet, tcpdump):
 #  - udp 9003: SOOD discovery — the Core's queries and unicast probes arrive
 #    here; without it the bridge is invisible.
@@ -12,12 +12,12 @@
 #    Blocked = zone enables but every track "skips" — audio can't start without
 #    clock sync.
 # The dynamic ranges are Linux's ephemeral-port span; RAAT offers no way to pin
-# them. WiFi-ingress only, like every other service drop-in.
+# them. LAN ingress only (wlan0, eth0: nq-lan.sh), like every other service drop-in.
 table inet filter {
 	chain input {
-		iifname "wlan*" udp dport 9003 accept comment "Roon SOOD discovery"
-		iifname "wlan*" tcp dport 9100-9200 accept comment "Roon RAATServer jsonserver"
-		iifname "wlan*" tcp dport 32768-60999 accept comment "Roon RAAT zone device/audio (dynamic)"
-		iifname "wlan*" udp dport 32768-60999 accept comment "Roon RAAT zone clock sync (dynamic)"
+		iifname { "wlan0", "eth0" } udp dport 9003 accept comment "Roon SOOD discovery"
+		iifname { "wlan0", "eth0" } tcp dport 9100-9200 accept comment "Roon RAATServer jsonserver"
+		iifname { "wlan0", "eth0" } tcp dport 32768-60999 accept comment "Roon RAAT zone device/audio (dynamic)"
+		iifname { "wlan0", "eth0" } udp dport 32768-60999 accept comment "Roon RAAT zone clock sync (dynamic)"
 	}
 }

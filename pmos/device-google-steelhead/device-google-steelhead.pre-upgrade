@@ -74,8 +74,10 @@ fi
 # on an older one it lands under the unmounted mountpoint and `nq-persist
 # prepare` parks it for `apply` to merge at the next boot.
 # Tested in tests/test_persist.sh ("r116 pre-upgrade moves plain settings").
+# r139 adds radios.json: nexusq-control r80 can write it as a plain file on a
+# unit still on r138, before this package brings the link.
 for name in theme.json ring.json eq.json eq-presets.json brightness.json \
-		scene.json output.json volume.json; do
+		scene.json output.json volume.json radios.json; do
 	f=/etc/nexusq/$name
 	if [ -f "$f" ] && [ ! -L "$f" ]; then
 		mkdir -p /var/lib/nexusq/persist/settings

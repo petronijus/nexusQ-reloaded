@@ -257,25 +257,58 @@ def _read_bt_mac():
     return ""
 
 
-def build_payload(run=None, gethostname=None, read_bt_mac=None):
+# The Q's home-network interfaces, Wi-Fi first (nq-lan.sh); never the usb0 gadget.
+LAN_IFACES = ("wlan0", "eth0")
+SETUP_CONF_PATH = os.environ.get("NEXUSQ_SETUP_CONF", "/etc/nexusq/setup.json")
+
+
+def _setup_done():
+    """The setup-done marker (nexusq-setupd / the local wizard write it)."""
+    try:
+        with open(SETUP_CONF_PATH) as f:
+            return json.load(f).get("done") is True
+    except Exception:  # noqa: BLE001 (absent or unreadable: not done)
+        return False
+
+
+def build_payload(run=None, gethostname=None, read_bt_mac=None, setup_done=None):
     """Connection info for the tap (PROTOCOL.md §7): the app parses this to
     auto-connect (prov=true -> LAN by ip/mdns; prov=false -> BT setup by bt).
+    `ip` is the first home-network address: wlan0's, else eth0's when the
+    default route goes through it (eth-lan; never eth-direct, the cable to one
+    PC). `prov` is a Wi-Fi profile, or a finished setup on a wired home
+    network -- the rule nexusq-setup-needed follows, so a Q that lost its
+    cable sends the app to the Bluetooth setup its setupd has opened (#11).
     Resilient: every lookup degrades to null/false, never raises."""
     run = run or (lambda a, **kw: subprocess.run(a, capture_output=True, text=True, timeout=5))
     gethostname = gethostname or socket.gethostname
     read_bt_mac = read_bt_mac or _read_bt_mac
-    ip, prov = None, False
-    try:
-        r = run(["nmcli", "-g", "IP4.ADDRESS", "dev", "show", "wlan0"])
-        if r.returncode == 0 and r.stdout.strip():
+    setup_done = setup_done or _setup_done
+    ip, wired, prov = None, False, False
+    for iface in LAN_IFACES:
+        try:
+            r = run(["nmcli", "-g", "IP4.ADDRESS", "dev", "show", iface])
+            if r.returncode != 0 or not r.stdout.strip():
+                continue
+            if iface != "wlan0":
+                rt = run(["ip", "-4", "route", "show", "default", "dev", iface])
+                if rt.returncode != 0 or not rt.stdout.strip():
+                    continue
+                wired = True
             ip = r.stdout.strip().splitlines()[0].split("/")[0]
-    except Exception:  # noqa: BLE001
-        pass
+            break
+        except Exception:  # noqa: BLE001
+            pass
     try:
         r = run(["nmcli", "-t", "-f", "TYPE", "connection", "show"])
         prov = r.returncode == 0 and "802-11-wireless" in r.stdout
     except Exception:  # noqa: BLE001
         pass
+    if not prov and wired:
+        try:
+            prov = setup_done()
+        except Exception:  # noqa: BLE001
+            pass
     return json.dumps(
         {"v": 1, "bt": read_bt_mac(), "host": gethostname(), "ip": ip, "prov": prov}, separators=(",", ":")
     ).encode()

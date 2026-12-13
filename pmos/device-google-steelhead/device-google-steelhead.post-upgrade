@@ -2,6 +2,7 @@
 # Independent jobs:
 #   1. (r110) keep systemd-oomd disabled on boxes already in the field;
 #      (r127) move the stock default desktop session to the GPU-capable one;
+#      (r139) widen avahi's allow-interfaces=wlan0 to wlan0,eth0, reload nftables;
 #   2. restore the access files .pre-upgrade stashed, if the new package did not
 #      ship them. See device-google-steelhead.pre-upgrade for why that pair exists.
 #
@@ -69,6 +70,34 @@ fi
 _b=/etc/modprobe.d/brcmfmac-no-p2p.conf
 if [ -f "$_b.apk-new" ]; then
 	mv -f "$_b.apk-new" "$_b"
+fi
+
+# --- r139: avahi and the firewall answer on Ethernet too (GitHub #11) -------
+# Units set up before r139 have allow-interfaces=wlan0 (the .post-install of
+# their image), so a Q on Ethernet with the Wi-Fi off was invisible to mDNS.
+# Widen exactly that line; a value somebody chose by hand is left alone. avahi
+# reads the interface list only at start: restart it when it is running.
+# The service drop-ins in /etc/nftables.d changed from `wlan*` to wlan0+eth0;
+# nftables reads them only at load, so reload it now rather than at the next
+# boot (avahi would otherwise announce on eth0 ports the firewall still
+# drops). The reload is one nft transaction — flush and include together —
+# so a ruleset that does not load leaves the running one in place.
+# Never fatal, and before the access-file restore below: an upgrade must not
+# fail over discovery.
+_av=/etc/avahi/avahi-daemon.conf
+if [ -f "$_av" ] && grep -q '^allow-interfaces=wlan0[[:space:]]*$' "$_av"; then
+	if sed -i 's/^allow-interfaces=wlan0[[:space:]]*$/allow-interfaces=wlan0,eth0/' "$_av"; then
+		if [ -d /run/systemd/system ]; then
+			systemctl try-restart avahi-daemon.service >/dev/null 2>&1 \
+				|| echo "nexusq: could not restart avahi-daemon" >&2
+		fi
+	else
+		echo "nexusq: could not widen avahi allow-interfaces" >&2
+	fi
+fi
+if [ -d /run/systemd/system ] && systemctl is-active --quiet nftables.service 2>/dev/null; then
+	systemctl reload nftables.service >/dev/null 2>&1 \
+		|| echo "nexusq: could not reload nftables (the new rules load at the next boot)" >&2
 fi
 
 STASH=/var/lib/nexusq/access-migration

@@ -67,6 +67,93 @@ class TestPayload(unittest.TestCase):
         self.assertIsNone(obj["ip"])
         self.assertFalse(obj["prov"])
 
+    def test_ethernet_only_after_setup(self):
+        # GitHub #11: Wi-Fi off, on a cable. The tag must hand the app the eth0
+        # address, and a Q whose setup finished is set up without a Wi-Fi profile.
+        mod = load_daemon()
+
+        def run(args, **kw):
+            if "IP4.ADDRESS" in args:
+                out = "192.168.1.50/24\n" if args[-1] == "eth0" else ""
+                return mock.Mock(returncode=0, stdout=out)
+            if args[:2] == ["ip", "-4"]:
+                return mock.Mock(returncode=0, stdout="default via 192.168.1.1 dev eth0\n")
+            return mock.Mock(returncode=0, stdout="802-3-ethernet\n")
+
+        obj = json.loads(
+            mod.build_payload(
+                run=run, gethostname=lambda: "steelhead", read_bt_mac=lambda: "F8", setup_done=lambda: True
+            ).decode()
+        )
+        self.assertEqual(obj["ip"], "192.168.1.50")
+        self.assertTrue(obj["prov"])
+
+    def test_eth_direct_is_not_the_lan(self):
+        # eth-direct (10.42.0.2, a cable to one PC, never-default) is no address
+        # for a phone, and a Q set up on Ethernet that is now only on that cable
+        # has no home network: the tap must lead to the Bluetooth setup.
+        mod = load_daemon()
+
+        def run(args, **kw):
+            if "IP4.ADDRESS" in args:
+                return mock.Mock(returncode=0, stdout="10.42.0.2/24\n" if args[-1] == "eth0" else "")
+            if args[:2] == ["ip", "-4"]:
+                return mock.Mock(returncode=0, stdout="")
+            return mock.Mock(returncode=0, stdout="802-3-ethernet\n")
+
+        obj = json.loads(
+            mod.build_payload(
+                run=run, gethostname=lambda: "s", read_bt_mac=lambda: "", setup_done=lambda: True
+            ).decode()
+        )
+        self.assertIsNone(obj["ip"])
+        self.assertFalse(obj["prov"])
+
+    def test_done_but_cable_pulled_goes_to_setup(self):
+        # Set up on Ethernet, no Wi-Fi profile, cable gone: setupd opens the
+        # Bluetooth window (nexusq-setup-needed), so the tap must send prov=false.
+        mod = load_daemon()
+
+        def run(args, **kw):
+            if "IP4.ADDRESS" in args or args[:2] == ["ip", "-4"]:
+                return mock.Mock(returncode=0, stdout="")
+            return mock.Mock(returncode=0, stdout="802-3-ethernet\n")
+
+        obj = json.loads(
+            mod.build_payload(
+                run=run, gethostname=lambda: "s", read_bt_mac=lambda: "", setup_done=lambda: True
+            ).decode()
+        )
+        self.assertFalse(obj["prov"])
+
+    def test_wifi_address_comes_first(self):
+        mod = load_daemon()
+
+        def run(args, **kw):
+            if "IP4.ADDRESS" in args:
+                return mock.Mock(returncode=0, stdout={"wlan0": "192.168.20.246/24\n"}.get(args[-1], "10.0.0.9/24\n"))
+            return mock.Mock(returncode=0, stdout="802-11-wireless\n802-3-ethernet\n")
+
+        obj = json.loads(mod.build_payload(run=run, gethostname=lambda: "s", read_bt_mac=lambda: "").decode())
+        self.assertEqual(obj["ip"], "192.168.20.246")
+
+    def test_fresh_on_a_cable_still_goes_to_setup(self):
+        # No Wi-Fi profile and setup never finished: the app runs the setup
+        # wizard over Bluetooth, address or not.
+        mod = load_daemon()
+
+        def run(args, **kw):
+            if "IP4.ADDRESS" in args:
+                return mock.Mock(returncode=0, stdout="192.168.1.50/24\n" if args[-1] == "eth0" else "")
+            return mock.Mock(returncode=0, stdout="802-3-ethernet\n")
+
+        obj = json.loads(
+            mod.build_payload(
+                run=run, gethostname=lambda: "s", read_bt_mac=lambda: "", setup_done=lambda: False
+            ).decode()
+        )
+        self.assertFalse(obj["prov"])
+
     def test_resilient_to_failures(self):
         mod = load_daemon()
 

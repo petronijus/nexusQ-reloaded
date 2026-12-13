@@ -4,6 +4,6 @@
 # already opened by 60_spotify.nft.
 table inet filter {
 	chain input {
-		iifname "wlan*" tcp dport 45015 accept comment "nexusq-control companion bridge (LAN)"
+		iifname { "wlan0", "eth0" } tcp dport 45015 accept comment "nexusq-control companion bridge (LAN)"
 	}
 }

@@ -49,7 +49,10 @@ cat /fx/$3
 S
 cat > /stub/nmcli <<'S'
 #!/bin/sh
-echo "30 (disconnected)"
+case "\$*" in
+	*"connection show"*) cat /tmp/nmcli-connections.txt 2>/dev/null || echo 802-11-wireless ;;
+	*) cat /tmp/nm-state 2>/dev/null || echo "30 (disconnected)" ;;
+esac
 S
 chmod +x /stub/*
 ${5:-}
@@ -78,6 +81,22 @@ check "no gateway is nogw, not ok"                "$out" '"st":"nogw","sig":"-45
 echo "=== 4. not associated: down, and NM's state is read ==="
 out=$(run_case iw-link-not-connected.txt ip-route-default.txt ping-ok.txt 3)
 check "down with no signal and NM state 30"       "$out" '"st":"down","sig":"\?","nm":"30","downs":1'
+
+echo "=== 4b. not associated and no Wi-Fi profile (Ethernet only, GitHub #11): left alone ==="
+out=$(run_case iw-link-not-connected.txt ip-route-default.txt ping-ok.txt 3 \
+      'echo 802-3-ethernet > /tmp/nmcli-connections.txt')
+check "no profile is its own steady state, not down" "$out" '"st":"noprofile"'
+check "  and never a down line counting towards a reconnect" "$(printf '%s' "$out" | grep -c '"st":"down"' || true)" '^0$'
+
+echo "=== 4c. radio off (NM 20 unavailable) with a profile, e.g. on Ethernet: quiet ==="
+# GitHub #11's own case: Wi-Fi switched off, the Q on a cable. Nothing to repair
+# and a steady state, so it is logged as "off" on change and as a heartbeat --
+# not a `down` line every 30 s. The heartbeat is forced to every check here, so
+# the test pins the state, not the thinning (that is the "ok" rule's).
+out=$(run_case iw-link-not-connected.txt ip-route-default.txt ping-ok.txt 3 \
+      'echo "20 (unavailable)" > /tmp/nm-state')
+check "radio off is its own steady state" "$out" '"st":"off","sig":"\?","nm":"20"'
+check "  and never a down line" "$(printf '%s' "$out" | grep -c '"st":"down"' || true)" '^0$'
 
 echo "=== 5. the size cap still works from the in-memory line count ==="
 out=$(run_case iw-link-connected.txt ip-route-default.txt ping-ok.txt 4 \

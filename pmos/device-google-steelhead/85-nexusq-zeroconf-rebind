@@ -1,5 +1,6 @@
 #!/bin/sh
-# NetworkManager dispatcher: re-pin librespot's zeroconf when wlan0's IPv4 moves.
+# NetworkManager dispatcher: re-pin librespot's zeroconf when the Q's LAN IPv4
+# addresses change (wlan0 and eth0, nq-lan.sh).
 #
 # WHY THIS EXISTS
 # librespot 0.8.0 here ships only the libmdns zeroconf backend, which advertises
@@ -20,45 +21,53 @@
 # nothing would report it.
 #
 # WHAT IT DOES
-# Compares the live wlan0 IPv4 against the address librespot is ACTUALLY running
-# with, read out of its own /proc cmdline. Reality against reality: no state file
+# Compares the live LAN IPv4 addresses (wlan0 and eth0, whichever have one:
+# lan_ipv4s in nq-lan.sh) against the list librespot is ACTUALLY running with,
+# read out of its own /proc cmdline. Reality against reality: no state file
 # to drift, and a librespot started by hand with a different pin is judged the
 # same way. Restarts it only when the two genuinely differ, so an ordinary DHCP
 # renewal (same address) is a no-op — this must not restart on every lease tick.
 #
-# Restarting cuts an in-flight stream. That is accepted: if wlan0's address just
-# changed, the socket carrying that stream is dead anyway, and being invisible on
-# the network is the worse failure.
+# Since device r139 (GitHub #11) Ethernet counts too: a cable plugged in adds
+# eth0's address, a cable pulled removes it (the `down` event), so a Q on
+# Ethernet with the Wi-Fi off is on Spotify Connect as well.
+#
+# Restarting cuts an in-flight stream. That is accepted: if an address the
+# stream may ride on just changed, its socket is dead anyway, and being invisible
+# on the network is the worse failure.
 #
 # avahi needs none of this — it is constrained by interface NAME
-# (allow-interfaces=wlan0 in the package post-install), which no address change
+# (allow-interfaces=wlan0,eth0 in the package scripts), which no address change
 # can invalidate.
 
 IFACE="$1"
 ACTION="$2"
+PROC="${NQ_PROC:-/proc}"
+# shellcheck source=nq-lan.sh
+. "${NQ_LAN_SH:-/usr/lib/nexusq/nq-lan.sh}"
 
-[ "$IFACE" = "wlan0" ] || exit 0
+is_lan_iface "$IFACE" || exit 0
 
 case "$ACTION" in
-	up|dhcp4-change) ;;
+	up|down|dhcp4-change) ;;
 	*) exit 0 ;;
 esac
 
 log() { logger -t nexusq-zeroconf-rebind -- "$*"; }
 
-now=$(ip -4 -o addr show wlan0 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -1)
-[ -n "$now" ] || exit 0          # no address yet: the wrapper's own poll covers it
+now=$(lan_ipv4s)
+[ -n "$now" ] || exit 0          # no LAN address at all: the wrapper's own wait covers it
 
 pid=$(pgrep -x librespot 2>/dev/null | head -1)
 [ -n "$pid" ] || exit 0          # not running: systemd/user will start it pinned correctly
 
-pinned=$(tr '\0' '\n' < "/proc/$pid/cmdline" 2>/dev/null \
+pinned=$(tr '\0' '\n' < "$PROC/$pid/cmdline" 2>/dev/null \
 	| grep -A1 -x -- --zeroconf-interface | tail -1)
 [ -n "$pinned" ] || exit 0       # unpinned build: nothing to go stale
 
 [ "$pinned" = "$now" ] && exit 0 # the common case, including every DHCP renewal
 
-log "wlan0 IPv4 $pinned -> $now; librespot's zeroconf is pinned to the old one, restarting it"
+log "$IFACE $ACTION: LAN IPv4 $pinned -> $now; librespot's zeroconf is pinned to the old set, restarting it"
 if systemctl --user -M user@ restart librespot 2>/dev/null; then
 	log "librespot restarted, now pinned to $now"
 else

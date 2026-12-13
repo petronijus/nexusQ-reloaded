@@ -11,13 +11,16 @@
 # librespot 0.8.0 here is built with ONLY the libmdns zeroconf backend
 # (`--zeroconf-backend avahi` errors: "Valid values: libmdns"). libmdns
 # advertises on EVERY interface, so it announced the usb0 gadget IP
-# (172.16.42.1) — unreachable from a WiFi phone. Pin libmdns to the live wlan0
-# IPv4 with --zeroconf-interface, resolved at start (DHCP, not hardcoded); wait
-# for wlan0 to get an address first. (avahi is additionally constrained to
-# wlan0 via allow-interfaces= in the post-install.)
+# (172.16.42.1) — unreachable from a WiFi phone. Pin libmdns to the live LAN
+# IPv4 addresses with --zeroconf-interface, resolved at start (DHCP, not
+# hardcoded): wlan0 and, since device r139, eth0 — whichever have one
+# (nq-lan.sh; a Q on Ethernet with the Wi-Fi off was invisible, GitHub #11).
+# Wait for one of them to get an address first; 85-nexusq-zeroconf-rebind
+# re-pins when the set changes later. (avahi is constrained to the same
+# interfaces via allow-interfaces= in the package scripts.)
 set -e
 
-# Wait for wlan0's IPv4 (DHCP completes only after association). The ceiling is
+# Wait for a LAN IPv4 (on Wi-Fi, DHCP completes only after association). The ceiling is
 # generous on purpose: BCM4330 cold-boot association routinely takes longer than
 # 30 s, and the old 30 s wait made the first start give up -> systemd Restart ->
 # a boot-time restart storm (5x "wlan0 has no IPv4" on v1.9.0-rc4). A longer wait
@@ -25,13 +28,15 @@ set -e
 # The user unit's After=network-online.target does not help here: at the USER
 # manager level that target is not wired to real connectivity, so this poll IS
 # the gate. exit 1 stays for a genuinely dead radio.
+# shellcheck source=nq-lan.sh
+. "${NQ_LAN_SH:-/usr/lib/nexusq/nq-lan.sh}"
 # shellcheck disable=SC2034  # i only counts the polls
 for i in $(seq 1 180); do
-	WIP=$(ip -4 -o addr show wlan0 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -1)
+	WIP=$(lan_ipv4s)
 	[ -n "$WIP" ] && break
 	sleep 1
 done
-[ -n "$WIP" ] || { echo "librespot-nexusq: wlan0 has no IPv4 after 180s" >&2; exit 1; }
+[ -n "$WIP" ] || { echo "librespot-nexusq: no IPv4 on $NQ_LAN_IFACES after 180s" >&2; exit 1; }
 
 # Device name: read from the same identity file the nexusq-control bridge uses
 # (/etc/nexusq/device.json, written by nexusq-setupd's setName), so Spotify
@@ -107,6 +112,15 @@ if nq-diag active 2>/dev/null; then
 	export NEXUSQ_DIAG=1 RUST_LOG="libmdns=info,librespot=debug"
 	echo "librespot-nexusq: diagnostics mode -- debug logging ($(nq-diag status))" >&2
 fi
+
+# The LAN addresses once more, right before the exec: the PulseAudio wait above
+# can take 30 s, and on a cabled Q eth0 has its address long before wlan0 has
+# associated. A list read at the top would pin librespot to eth0 alone, and the
+# rebind dispatcher cannot correct it while this wrapper — not yet `librespot` —
+# is still running (its pgrep finds nothing to restart).
+WIP=$(lan_ipv4s)
+[ -n "$WIP" ] || { echo "librespot-nexusq: the LAN address went away before the start" >&2; exit 1; }
+echo "librespot-nexusq: zeroconf on $WIP" >&2
 
 # --ap-port 443: VLAN20 blocks Spotify's default access-point port 4070; without
 #   this, discovery succeeds but playback stalls right after the credential handoff.

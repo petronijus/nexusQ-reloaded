@@ -181,6 +181,13 @@ gw()     { probe_gw; echo "$GW"; }
 # empty when NM is not answering, which is treated like "not ours".
 nm_state() { nmcli -g GENERAL.STATE device show "$IFACE" 2>/dev/null | cut -d' ' -f1; }
 
+# "yes" when NetworkManager has a Wi-Fi profile to connect wlan0 with, "no" when
+# it has none (a Q set up on Ethernet only), empty when nmcli does not answer.
+wifi_profile() {
+	_t=$(nmcli -t -f TYPE connection show 2>/dev/null) || return 0
+	case "$_t" in *802-11-wireless*) echo yes ;; *) echo no ;; esac
+}
+
 # integer packet-loss % pinging $1 over wlan0 (100 if unpingable)
 loss_to() { probe_loss "$1"; echo "$LOSS"; }
 
@@ -195,16 +202,20 @@ cap_log() {
 }
 
 # TESTABLE:down_action
-# down_action <nm-device-state> <consecutive-down-checks> [threshold]
+# down_action <nm-device-state> <consecutive-down-checks> [threshold] [has-profile]
 # What to do about a wlan0 that is not associated. Prints one word:
 #   leave      not ours: NM has no device (unmanaged 10 / unavailable 20 — radio
 #              off, driver gone), or is already between prepare (40) and
-#              activated (100), or is not answering at all
+#              activated (100), or is not answering at all; or there is no Wi-Fi
+#              profile to connect to (has-profile "no": a Q on Ethernet only,
+#              GitHub #11 — reconnecting, then resetting the chip, could never
+#              succeed and would power-cycle the BCM4330 every few minutes)
 #   wait       plainly disconnected (30) — or just failed (120), which NM turns
 #              into 30 by itself — but not for long enough yet
 #   reconnect  disconnected for the threshold: autoconnect is not going to do it
 down_action() {
 	_st=${1:-}; _n=${2:-0}; _thr=${3:-${DOWN_TO_RECONNECT:-4}}
+	[ "${4:-}" = no ] && { echo leave; return; }
 	case "$_st" in
 		30|120)
 			if [ "$_n" -ge "$_thr" ]; then echo reconnect; else echo wait; fi ;;
@@ -437,16 +448,31 @@ while :; do
 	probe_link              # one `iw` for both assoc and signal
 	sig=$LINK_SIG
 	loss=-1
-	if [ "$LINK_ASSOC" != yes ]; then
+	prof=""
+	[ "$LINK_ASSOC" = yes ] || prof=$(wifi_profile)
+	if [ "$prof" = no ]; then
+		# No Wi-Fi profile at all: a Q on Ethernet only (GitHub #11). Nothing
+		# to connect to and nothing to repair -- a steady state, logged like
+		# "ok" (on change and as a heartbeat), not 2 880 `down` lines a day.
+		st=noprofile; fails=0; downs=0; act=leave
+		now_s
+		line="{\"t\":$NOW,\"st\":\"noprofile\"}"
+	elif [ "$LINK_ASSOC" != yes ]; then
 		st=down; fails=0
 		nm=$(nm_state)
-		act=$(down_action "$nm" $((downs + 1)))
+		act=$(down_action "$nm" $((downs + 1)) "" "$prof")
 		# Only a plainly-disconnected device accumulates towards a reconnect; an
 		# NM that is busy, or has no device, resets the count — those are not
 		# the stranded case, and reconnecting into them would fight NM.
 		if [ "$act" = leave ]; then downs=0; else downs=$((downs + 1)); fi
+		# Unmanaged (10) or unavailable (20) — the radio switched off, as on a
+		# Q moved to Ethernet (GitHub #11), or the driver gone — is a state
+		# that holds, not an event: "off", logged like "ok" (on change and as
+		# a heartbeat) instead of a `down` line every check. Never repaired
+		# either way (down_action leaves both).
+		case "$nm" in 10|20) st=off ;; esac
 		now_s
-		line="{\"t\":$NOW,\"st\":\"down\",\"sig\":\"${sig:-?}\",\"nm\":\"${nm:-?}\",\"downs\":$downs}"
+		line="{\"t\":$NOW,\"st\":\"$st\",\"sig\":\"${sig:-?}\",\"nm\":\"${nm:-?}\",\"downs\":$downs}"
 	else
 		downs=0
 		probe_gw
@@ -475,7 +501,8 @@ while :; do
 
 	# Log every non-ok check and every state change in full; thin only the
 	# steady "ok" stream to one heartbeat per HEARTBEAT_EVERY checks.
-	if [ "$st" != ok ] || [ "$st" != "$prev_st" ] || [ $((tick % HEARTBEAT_EVERY)) -eq 0 ]; then
+	case "$st" in ok|noprofile|off) quiet=yes ;; *) quiet=no ;; esac
+	if [ "$quiet" = no ] || [ "$st" != "$prev_st" ] || [ $((tick % HEARTBEAT_EVERY)) -eq 0 ]; then
 		emit "$line"
 	fi
 	prev_st="$st"
