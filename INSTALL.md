@@ -126,7 +126,11 @@ touch the `bootloader` partition -- everything else can always be reflashed.
 - micro-USB cable (data-capable)
 - power cable for the Q
 - `fastboot` on your PC (`apt install android-sdk-platform-tools` or
-  `android-tools`)
+  `android-tools`). **Use a Linux PC.** Every release has been flashed from
+  Linux. On Windows the 2012 bootloader enumerates as `18d1:2c10` "Tungsten"
+  with no driver, and a user who bound WinUSB to it still got an empty
+  `fastboot devices` (platform-tools 37.0.4, GitHub #11). A Linux live USB
+  stick is the reliable way to flash from a Windows machine.
 - optional: micro-HDMI cable + display (to watch it boot)
 - release artifacts: `nexusq-boot-v2.1.1.img` (6.47 MiB), `nexusq-rootfs-v2.1.1-sparse.img.zst`
   (**683 MiB** compressed, **2.92 GiB** decompressed; install `zstd` to decompress it, see §2), `sha256sums-v2.1.1.txt`
@@ -323,6 +327,26 @@ hard-coded in the stock bootloader, so no amount of retrying widens it.
 - `fastboot oem unlock` on an already-unlocked unit is a harmless no-op
   (`already unlocked`).
 
+### 1e. `fastboot devices` lists the Q, but every command hangs (some Linux hosts)
+
+On some USB 3 (xHCI) host controllers the 2012 bootloader stalls the USB
+`SET_CONFIGURATION` request. `dmesg` on the PC then says `usb X-Y: can't set
+config #1, error -32`, the Q still shows up in `fastboot devices`, and
+`getvar`/`flash` wait forever. It depends on the host: the Intel xHCI
+controller the releases are flashed from has never done it, while a
+reporter's Ubuntu 26.04 PC did it every time (GitHub #11). Asking the host
+kernel to configure the device again fixes it. Run this **each time** the Q
+enters fastboot, before the first command:
+
+```bash
+for d in /sys/bus/usb/devices/*; do
+  [ "$(cat "$d/idVendor" 2>/dev/null):$(cat "$d/idProduct" 2>/dev/null)" = 18d1:2c10 ] &&
+    echo 1 | sudo tee "$d/bConfigurationValue"
+done
+```
+
+After that everything works, including `fastboot -S 100M flash userdata`.
+
 ## 2. Flash
 
 > **First time on a factory unit? Do §1d first.** A locked bootloader accepts
@@ -476,6 +500,9 @@ v1.19.0 still use 172.16.42.1 / .2 in the steps below.
 
 1. Connect micro-USB to your PC. A new network interface appears, with the
    fixed MAC `02:1a:11:00:00:02`. The Q hands it 172.16.43.2 over DHCP.
+   If no interface appears and the PC's `dmesg` says `RNDIS init failed`
+   (`-110`, a timeout), unplug the cable and plug it in again. This was seen
+   once, on a first boot (GitHub #11).
 2. Better, give your PC side a static profile bound to that MAC, one that
    never becomes the default route:
    `nmcli con add type ethernet ifname '*' con-name nexusq-usb ethernet.mac-address 02:1A:11:00:00:02 ipv4.method manual ipv4.addresses 172.16.43.2/24 ipv4.never-default yes ipv6.method link-local`

@@ -25,6 +25,12 @@ return a tight verdict with evidence. Read-only — never change the device. The
 heavy lifting in `scripts/diag/` is deterministic; your value is connecting,
 running it, and reasoning about the findings + the hardware sweep.
 
+⚠️ **Never name a device node as a write target**, `/dev/null` included: no
+`cp … /dev/null`, `dd of=/dev/…`, `tee /dev/…`. busybox `cp` as root *replaces*
+`/dev/null` with a regular file (2026-12-13, Prague Q: every non-root
+`>/dev/null` then failed with "Permission denied" until a reboot recreated it).
+To read a file and throw it away use `cat file >/dev/null`, or just read it.
+
 ## 1. Connect (links are flaky; the gadget renames every reboot)
 
 Reliable path is the **USB gadget RNDIS net `172.16.43.1`** (device r120+; ⚠️ never
@@ -373,7 +379,10 @@ hardware the user usually asks about, via ssh. Quote the evidence line for each:
   Put load on (**`timeout 12 yes >/dev/null &` — timeout each load process
   individually; `timeout N sh -c "yes & yes & wait"` ORPHANS the children when
   timeout kills the wrapper**), read `cpuinfo_cur_freq`/`scaling_cur_freq` →
-  confirm it reaches 1200000. Thermal: `cat /sys/class/thermal/thermal_zone*/temp`.
+  confirm it reaches 1200000. Run this load at **normal priority** (bounded by
+  `timeout`, never `nice`): `nexusq-cpufreq-tune` sets the governor's
+  `ignore_nice_load=1` on purpose, so a niced load stays at 350 MHz and is
+  NOT `governor_not_scaling`. Thermal: `cat /sys/class/thermal/thermal_zone*/temp`.
   **Idle expectation changed with v1.8.2:** a healthy idle **settles at 350 MHz**
   (56.7 % residency measured 2026-07-13; **60.5 %** on the first clean 14 h
   hands-off MQTT-window measurement 2026-08-13, r70 — read residency from

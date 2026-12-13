@@ -56,10 +56,16 @@ order in `PLAN.md`: the Prague Q first, never the cottage Q first.
       (into the gitignored `private/units/`; the gate then simulates its own
       System update before every publish). Until then only the Prague Q and
       the newest image are checked.
-- [ ] Kernel: `uname -r`; if it is older than r33, `nq-kernel-ota stage-latest
-      && nq-kernel-ota try` with someone in reach, then read
-      `journalctl -u nexusq-kernel-ota-promote` (the first real run of
-      kernel-ota's `prune` at promote).
+- [ ] Kernel: `uname -r`; if it is older than r34, first the System update
+      (it brings `nexusq-kernel-ota` r12; check `apk info -v nexusq-kernel-ota`),
+      THEN `nq-kernel-ota stage-latest && nq-kernel-ota try` with someone in
+      reach. An older kernel-ota refuses r34 ("expected exactly one 6-byte
+      local-mac-address, found 2"): that means "upgrade kernel-ota first",
+      never `NQ_KOTA_NO_IDENTITY=1`, which would give this unit the Prague Q's
+      WiFi, BT and Ethernet addresses. Afterwards `ip link show eth0` must show
+      the unit's own factory MAC (its `device_info`), not the Prague Q's
+      `f8:8f:ca:20:3e:97`. Then read `journalctl -u nexusq-kernel-ota-promote`
+      (the first real run of kernel-ota's `prune` at promote).
 - [ ] Delete Prague's `wifi-svatovitske-internety-5g.nmconnection` and the two
       `.bak` copies of its own profile from the persist store
       (`/var/lib/nexusq/persist/nm-connections/`, via the trash) — once the

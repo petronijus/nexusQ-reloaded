@@ -299,6 +299,11 @@ cooldown in effect; `reconnect_result assoc:"no"` repeating = the AP is really g
 `heal` events every ~5–12 min at good signal with `loss:100` = the TX wedge is back
 (seen for 24 h after a **runtime** MAC change on 2026-08-29/30 — open question).
 `docs/2026-09-05-six-days-dark-and-the-ota-that-renamed-the-cottage.md`.
+Since **device r139** (2026-12-13, GitHub #11) a Q with **no Wi-Fi profile at all** (on
+Ethernet only) logs `"st":"noprofile"`, thinned like `ok`, and is never reconnected or
+chip-reset: there is nothing to connect to. A radio switched off or a missing device
+(NetworkManager state 10/20) logs `"st":"off"` the same way — before r139 that was a
+`down` line with `nm:"20"` every check.
 
 **Audio inputs** — Spotify (librespot) + AirPlay (shairport-sync) are vendor-default-ON
 and mix into the default PulseAudio sink (TAS5713); Roon (`roon.service`) + **USB Audio**

@@ -6,6 +6,142 @@ All notable changes to Nexus Q Reloaded. Format follows
 
 ## [Unreleased]
 
+### Fixed — eth0 keeps its factory MAC instead of a new random one every boot (kernel **r34**, `nexusq-kernel-ota` **r12**)
+
+The LAN9500A has no EEPROM on this board, so smsc95xx made up a random MAC
+at every boot. The Q got a new DHCP lease and a new cable address each time
+(the Prague Q went from .227 to .228 on one reboot), and anything that had
+learned the address lost the Q.
+
+Stock never had this problem. Its U-Boot reads the unit's factory data from
+the `device_info` partition (`mmcblk0p5`: `Info`, a little-endian count, then
+`name=value` lines, among them `smsc95xx.mac_addr=`) and puts it on the kernel
+cmdline. `CONFIG_CMDLINE_FORCE` discards that, and mainline smsc95xx has no
+such parameter. Mainline does read `local-mac-address` from the USB device's
+DT node, and the `ethernet@1` node was already bound to the chip; it just had
+no MAC.
+
+- Kernel patch **0082** pins the Prague Q's factory MAC (`f8:8f:ca:20:3e:97`)
+  on `ethernet@1`, the way 0043 pins the WiFi MAC, and corrects the node's
+  compatible to the LAN9500A's `usb424,9e00`.
+- `nq-kernel-ota` treats the Ethernet MAC as a third part of the unit's
+  identity (`wifi=… bt=… eth=…`). Because it shares its property name with the
+  WiFi MAC, `fdt_tool` tells the two apart by node. A DTB from before r34 has
+  no Ethernet MAC, and every mode treats it as absent, not as an error.
+- `personalize` takes the unit's Ethernet MAC from its record, else from its
+  own `device_info`, else from what its boot slot carries (unless that is the
+  apk's Prague value on another unit), else derives it from the eMMC CID. The
+  WiFi and BT rules are unchanged on purpose: a unit's MQTT node, its Home
+  Assistant entities and its Bluetooth bonds are keyed on them.
+- The Ethernet MAC is recorded in a file of its own, `identity/eth` in the
+  persist store, and `identity/radio` is left byte for byte as it was. Every
+  `nq-kernel-ota` since r8 reads that first line verbatim as the identity. An
+  older one, brought back by a rootfs A/B fallback or an older image, would see
+  an `eth=` it cannot hold, stage a trial it can never clear, and block
+  `nq-rootfs-ab` (fleet review, 2026-12-13).
+- The first kernel OTA onto r34 comes from a boot slot that has no Ethernet
+  MAC. `stage-apk` then writes the unit's own value and never the apk's, which
+  belongs to the Prague Q. If no value can be found, it refuses to stage.
+
+Measured on the Prague Q (2026-12-13):
+- The parser read `f8:8f:ca:20:3e:97` from the real `device_info`, and
+  `personalize` recorded it in `identity/eth`. `identity/radio` stayed as it was.
+- `stage-apk` of r34 carried all three addresses ("0 properties patched", the
+  apk already holds Prague's). The trial booted, autopromote promoted it after
+  0 s of the health gate, and `nexusq-identity` then reported `identity ok`
+  with `eth=`.
+- eth0 came up as `f8:8f:ca:20:3e:97` with `addr_assign_type` 0, not 1
+  (random). After a further reboot it had the same MAC and the same lease
+  (192.168.20.230).
+- OPNsense now has a Kea reservation for that MAC at .230 and the name
+  `nexusq.home.arpa` (A and PTR).
+- Full diag on r34 (`nq-captures/20261213-223319/`): no failed units, 1.2 GHz
+  at 1380 mV per the OPP, 92.3 °C after 11 s of load on both cores, BT, NFC,
+  RTC and the LED ring all OK. The only boot error lines are the open keypad
+  clkctrl timeout (`docs/2026-10-11-keypad-clkctrl-enable-failure.md`). It
+  showed on both r34 boots, against 1 of 6 on r33. Patch 0082 touches only
+  the USB Ethernet node, so this is being watched, not blamed on it.
+
+Order on a unit: the System update first (`nexusq-kernel-ota` r12), then the
+kernel. An older `nq-kernel-ota` refuses r34 ("expected exactly one 6-byte
+local-mac-address, found 2"). That means "upgrade kernel-ota first". Never
+override it with `NQ_KOTA_NO_IDENTITY=1`: that stages the apk's DTB as it is
+and gives the unit the Prague Q's WiFi, BT and Ethernet addresses.
+
+Known issue: a rootfs fallback to a pre-r12 rootfs while the boot slot holds
+r34 makes the old `nq-kernel-ota identity` report `wifi=?`, so
+`nexusq-identity.service` fails on every boot and every later kernel stage is
+refused. Nothing is renamed and nothing is stranded; the next System update
+(r12) ends it.
+
+### Added — Wi-Fi and Bluetooth switches in the app and in Home Assistant (`nexusq-control` **r80**, `nexusq-mqtt` **r20**, device **r139**, app **1.29.0+74**)
+
+On a Q that sits on a cable, its Wi-Fi was a second link nobody needed, and
+there was no way to switch it off. Bluetooth had no switch either.
+Settings → Network now shows the cable's state and two switches, and Home
+Assistant gets the same two as config switches. Both go through the new
+bridge methods `getNetwork`, `setWifiEnabled` and `setBluetoothEnabled`
+(PROTOCOL §18). The bridge guards the Q, so it cannot be cut off:
+
+- Wi-Fi off is refused unless the cable carries the home network (link up and
+  the default route through `eth0`; eth-direct does not count). The app first
+  checks that this phone reaches the cable's address. The radio goes off a
+  second after the reply, which may travel over that Wi-Fi; switching it on
+  again within that second cancels it.
+- When the cable stops carrying the home network for 3 minutes, Wi-Fi comes
+  back by itself (`fallback`). It goes off again a minute after the cable is
+  back.
+- Every boot starts with Wi-Fi on: a NetworkManager drop-in (device r139)
+  resets the switch NetworkManager would otherwise keep across reboots. Only
+  a running bridge that sees the cable takes Wi-Fi off again. While the wish
+  is on, the bridge also turns back on a Wi-Fi switched off behind its back.
+- Bluetooth off is undone by every new bluetoothd, and the bridge powers the
+  adapter off again. An open Bluetooth setup keeps it on until the setup is
+  over.
+- The wish lives in `/etc/nexusq/radios.json`, in the persist store (device
+  r139 adds the link, and pre-upgrade moves a plain file written by r80 before
+  it). It is written before it counts: a failed write changes nothing.
+- One lock covers every decide-and-apply step (a switch, the delayed off, a
+  guard pass). The fleet review found an off-then-on within a second that left
+  Wi-Fi off with the wish on, and a guard pass that took Wi-Fi off before the
+  reply had left.
+- The guard ticks every 30 s while a radio is wished off and every 5 minutes
+  otherwise. A tick reads sysfs and `/proc` only (wlan0's IFF_UP follows
+  NetworkManager's switch, measured on the Q); `nmcli` and `busctl` run when
+  it acts.
+- The app's TCP client knows every address of the Q (from `getNetwork`), and a
+  failed dial moves on to the next one. After Wi-Fi goes off it dials the
+  cable's address, and a Q whose cable died is found again on its Wi-Fi.
+
+Measured on the Prague Q (2026-12-13):
+- A Wi-Fi off sent over that Wi-Fi was answered in 0.41 s, and the radio went
+  off after the reply.
+- After a reboot with the wish off, NetworkManager started with Wi-Fi on and
+  the bridge switched it off at 53 s.
+- bluetoothd restarted with Bluetooth wished off; the adapter was powered off
+  again about 25 s later.
+- With Wi-Fi off, nexusq-control used 0.13 % of one core and switched context
+  1.5 times a second, all its timers included.
+- Cable pulled with Wi-Fi wished off: Wi-Fi came back at 3 min 28 s (180 s
+  plus the 30 s guard tick) and the Q answered over it. Cable back in: Wi-Fi
+  went off again 82 s later (60 s plus the tick). No kernel warnings.
+
+With Wi-Fi off, anything that reaches the Q by its Wi-Fi address loses it.
+On 2026-12-13 that was the Xiaomi box's remote relay (`nqvolwatch`), which had
+`192.168.20.246` pinned: volume and mute on the remote stopped working. It now
+connects to `steelhead.local` (mDNS), which follows the Q to whichever link it
+is on. Address the Q by name, never by IP: eth0 still comes up with a random
+MAC, so even its cable address changes on every boot (open).
+
+Known issue: every Bluetooth power-off makes bluetoothd 5.88 log
+`btd_adv_monitor_power_down() Unexpected NULL btd_adv_monitor_manager object
+upon power down`. This is upstream, and bluez master still has it.
+`adapter.c` calls the adv-monitor power-down although the manager exists only
+under `--experimental`. It is harmless, and it was always reachable from
+`bluetoothctl power off`. A one-line fix (check the manager in the caller) is
+drafted for bluez and not yet sent. Turning on experimental mode only to
+silence the line is not worth what it changes.
+
 ### Fixed — dragging the app's volume slider clicks every player (`nexusq-control` **r79**, GitHub #12, PR #13)
 
 The app sends a `setVolume` for each step of a drag, ~30 a second, and the
@@ -56,8 +192,53 @@ stands; mute from events still applies, and after that the Q leads again
 (the dome knob, Home Assistant): a level an event brought during the hold is
 applied when the hold runs out, and a drag that never reports its end (the
 slider gone mid-drag) lets go by itself. Steps go out at most every 100 ms
-instead of ~30 a second, and
-the release is sent at once.
+instead of ~30 a second, and the release is sent at once.
+
+### Fixed — a Q on Ethernet with the Wi-Fi off is on the network (device **r139**, GitHub #11)
+
+Everything the Q offers its home network assumed Wi-Fi: the nftables
+drop-ins (companion bridge, Spotify Connect, AirPlay, Roon) accepted only
+`wlan*`, avahi had `allow-interfaces=wlan0`, and `librespot-nexusq` waited
+for a wlan0 address and pinned its zeroconf to it. On a cable with the Wi-Fi
+off the Q answered nothing. The LAN is now wlan0 and eth0, named once in
+`/usr/lib/nexusq/nq-lan.sh`; the USB gadget (usb0) stays out of all of it,
+which was the reason for the pinning in the first place. eth0 counts as the
+home network only with the default route through it (the `eth-lan` DHCP
+profile): `eth-direct`, the point-to-point cable to one PC at 10.42.0.2, is
+never advertised to phones, any more than usb0 is.
+
+- The four drop-ins accept `iifname { "wlan0", "eth0" }`; a test holds every
+  drop-in and avahi's line to the list in `nq-lan.sh`.
+- avahi: `allow-interfaces=wlan0,eth0` on a new image; `.post-upgrade`
+  widens exactly the old `allow-interfaces=wlan0` line on units in the field
+  (a value set by hand is kept) and restarts avahi; it reloads nftables too,
+  so the new drop-ins apply without a reboot (one nft transaction: a ruleset
+  that fails to load leaves the running one).
+- librespot: pinned to every LAN address that has one, comma-separated
+  (librespot's `--zeroconf-interface` takes a list of addresses);
+  `85-nexusq-zeroconf-rebind` re-pins it when the set changes — a cable
+  plugged in or pulled, not only a wlan0 DHCP move. The wrapper reads the
+  list again right before it starts librespot: on a cabled Q eth0 has its
+  address long before wlan0 associates, and the PulseAudio wait in between
+  would otherwise pin it to eth0 alone. On a Q with both links, a Wi-Fi drop
+  (and the watchdog's reconnect) restarts librespot twice, cutting a Spotify
+  stream even if it ran over the cable.
+- The Wi-Fi watchdog leaves wlan0 alone when NetworkManager has no Wi-Fi
+  profile: on an Ethernet-only Q it would otherwise climb reconnect → chip
+  reset, power-cycling the BCM4330 every few minutes for nothing. That state
+  is logged as `"st":"noprofile"`, thinned like `ok`; so is a radio switched
+  off (NetworkManager state 10/20), now `"st":"off"` instead of a `down` line
+  every 30 s.
+- Checked on the Prague Q (2026-12-13, cable in LAN 3 of the ASUS AP, then
+  the Wi-Fi radio off): the cable joined librespot's pin within a second of
+  link-up, the radio-off dropped wlan0's address from it, the bridge (45015),
+  AirPlay (5000) and Spotify Connect (37879) answered and were advertised on
+  the cable's address, and the watchdog never tried a repair; Wi-Fi back on
+  re-pinned both addresses.
+- The NFC tap hands the app the eth0 address when wlan0 has none, and reports
+  a Q whose setup finished as set up while it is on a wired home network —
+  the rule `nexusq-setup-needed` follows, so a Q that lost its cable still
+  leads the app to the Bluetooth setup (`companion/PROTOCOL.md` §7).
 
 ### Fixed — the bridge stays in mDNS across an avahi restart (control **r79**)
 
@@ -70,6 +251,13 @@ avahi to widen its interfaces (found on the Prague Q after installing r139:
 the publisher sat as a zombie child of the bridge). It now runs with
 `--no-fail`, which reconnects and re-registers by itself (measured on the Q
 across `systemctl restart avahi-daemon`).
+
+### Docs — flashing from other hosts (GitHub #11)
+
+`INSTALL.md`: Linux is the host to flash from (Windows fastboot does not see
+the bootloader); §1e covers USB 3 hosts whose controller the 2012 bootloader
+stalls (`can't set config #1, error -32`) with a loop that re-configures it;
+§4 notes the one-off `RNDIS init failed -110` on a first boot.
 
 ## [2.2.0] — 2026-12-04 — Set up the Q from its own screen, and a quieter first sound
 
