@@ -36,14 +36,15 @@ def load_daemon():
 MOD = load_daemon()
 SPOT = "librespot.service"
 AIR = "shairport-sync.service"
+SEND = "sendspin.service"
 
 
 class Fake:
     def __init__(self):
         self.now = 1000.0
-        self.stale = {SPOT: False, AIR: None}
+        self.stale = {SPOT: False, AIR: None, SEND: None}
         self.playing = set()
-        self.streaming = {SPOT: False, AIR: False}
+        self.streaming = {SPOT: False, AIR: False, SEND: False}
         self.restarted = []
         self.last = {}
         self.s = MOD.StaleUserServices(
@@ -95,6 +96,17 @@ class TestStaleUserServices(unittest.TestCase):
         f.streaming[SPOT] = False
         f.s.step()
         self.assertEqual(f.restarted, [SPOT])
+
+    def test_sendspin_waits_for_its_stream(self):
+        # The bridge has no now-playing for Sendspin: PulseAudio is all it has.
+        f = Fake()
+        f.stale[SEND] = True
+        f.streaming[SEND] = True
+        f.s.step()
+        self.assertEqual(f.restarted, [], "a Music Assistant stream must not be cut off")
+        f.streaming[SEND] = False
+        f.s.step()
+        self.assertEqual(f.restarted, [SEND])
 
     def test_pulseaudio_not_answering_counts_as_busy(self):
         f = Fake()

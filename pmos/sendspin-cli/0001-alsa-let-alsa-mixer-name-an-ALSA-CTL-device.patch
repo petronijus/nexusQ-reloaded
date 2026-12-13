@@ -1,0 +1,30 @@
+From: Jarrett V <219295+jarrettv@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 16:53:27 -0600
+Subject: [PATCH] alsa: let --alsa-mixer name an ALSA CTL device, not only a
+ card
+
+open_mixer_() attached only hw:<card>, so a control that lives in a
+CTL plugin defined in asound.conf could not carry the volume. Try the
+card first, as before, and then the name itself as a CTL device.
+---
+ src/alsa_sink.cpp | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/src/alsa_sink.cpp b/src/alsa_sink.cpp
+index 34d18e3..8b5a2ef 100644
+--- a/src/alsa_sink.cpp
++++ b/src/alsa_sink.cpp
+@@ -1014,9 +1014,11 @@ snd_mixer_elem_t* AlsaAudioSink::open_mixer_(const std::string& mixer_spec, snd_
+     if (snd_mixer_open(handle, 0) < 0) {
+         return nullptr;
+     }
++    // A card first (`0`, `NexusQSpeaker` -> hw:<card>), then the name as an ALSA CTL device of its own,
++    // so a control defined in asound.conf (a ctl plugin such as `nexusq_vol`) can carry the volume too.
+     const std::string hw = "hw:" + card;
+-    if (snd_mixer_attach(*handle, hw.c_str()) < 0 ||
+-        snd_mixer_selem_register(*handle, nullptr, nullptr) < 0 || snd_mixer_load(*handle) < 0) {
++    const bool attached = snd_mixer_attach(*handle, hw.c_str()) >= 0 || snd_mixer_attach(*handle, card.c_str()) >= 0;
++    if (!attached || snd_mixer_selem_register(*handle, nullptr, nullptr) < 0 || snd_mixer_load(*handle) < 0) {
+         snd_mixer_close(*handle);
+         *handle = nullptr;
+         return nullptr;

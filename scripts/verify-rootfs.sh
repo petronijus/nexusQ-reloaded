@@ -374,6 +374,11 @@ if grep -qs '^[[:space:]]*mixer_device = "nexusq_vol";' "$MNT/etc/nexusq/shairpo
 else
     bad "shairport-sync drives nexusq_vol" "AirPlay attenuates on its own again"
 fi
+if grep -qs -- '--alsa-mixer nexusq_vol:Master' "$MNT/usr/bin/sendspin-nexusq"; then
+    ok "sendspin-cli drives nexusq_vol"
+else
+    bad "sendspin-cli drives nexusq_vol" "Sendspin attenuates on its own"
+fi
 
 say ""
 say "=== 10. the USB-net gadget is off pmOS's shared subnet (device r120) ==="

@@ -3,7 +3,7 @@
 pkgname=device-google-steelhead
 pkgdesc="Google Nexus Q"
 pkgver=1.0
-pkgrel=140
+pkgrel=141
 url="https://postmarketos.org"
 license="MIT"
 arch="armv7"
@@ -67,6 +67,7 @@ depends="
 	nexusq-sgx-mesa
 	librespot
 	shairport-sync
+	sendspin-cli
 	bubblewrap
 	nexusq-glibc-rt
 	pulseaudio
@@ -162,6 +163,9 @@ source="
 	shairport-nexusq
 	shairport-sync.conf
 	61_airplay.nft
+	sendspin.service
+	sendspin-nexusq
+	63_sendspin.nft
 	roon-nexusq
 	roon.service
 	nexusq-roon-idle.service
@@ -660,6 +664,19 @@ package() {
 	install -Dm644 "$srcdir"/61_airplay.nft \
 		"$pkgdir"/etc/nftables.d/61_airplay.nft
 
+	# Sendspin (sendspin-cli, r141) -- a third PA INPUT, for Music Assistant's own
+	# protocol, wired like the two above: a USER unit in the uid-10000 session,
+	# the device name from device.json, the volume through nexusq_vol. OFF by
+	# default (no wants link): it wakes the CPU 100 times a second at idle. It listens on 8928/tcp and advertises
+	# _sendspin._tcp through avahi; the server connects in
+	# (docs/2026-12-12-sendspin-player.md).
+	install -Dm755 "$srcdir"/sendspin-nexusq \
+		"$pkgdir"/usr/bin/sendspin-nexusq
+	install -Dm644 "$srcdir"/sendspin.service \
+		"$pkgdir"/usr/lib/systemd/user/sendspin.service
+	install -Dm644 "$srcdir"/63_sendspin.nft \
+		"$pkgdir"/etc/nftables.d/63_sendspin.nft
+
 	# First boot after a flash: split the eMMC into the A/B rootfs slots (r112),
 	# then grow the root ext4, which is pinned at the image's size until then.
 	# Runs once early (sysinit.target) and self-guards.
@@ -720,8 +737,8 @@ package() {
 	# see the modprobe file header for the index pinning rationale.
 	install -Dm644 "$srcdir"/snd-aloop-options.conf \
 		"$pkgdir"/etc/modprobe.d/snd-aloop-options.conf
-	# RTPRIO for the uid-10000 user manager so RAAT's audio threads get realtime
-	# scheduling (anti-choppiness; see the drop-in header).
+	# RTPRIO for the uid-10000 user manager: nq-pa-rt's PulseAudio loopback threads.
+	# Not RAAT, which asks for more than this (see the drop-in header).
 	install -Dm644 "$srcdir"/user-rtprio.conf \
 		"$pkgdir"/etc/systemd/system/user@10000.service.d/rtprio.conf
 	# Roon firewall — every port measured live (see the nft file header).
@@ -780,7 +797,8 @@ package() {
 	for u in nexusq-persist-prepare.service var-lib-nexusq-persist.mount \
 		 nexusq-persist-apply.service home-user-.config-systemd.mount \
 		 'etc-NetworkManager-system\x2dconnections.mount' var-lib-bluetooth.mount \
-		 'opt-glibc\x2drt-home-roon-.RoonBridge.mount' var-lib-systemd-pstore.mount; do
+		 'opt-glibc\x2drt-home-roon-.RoonBridge.mount' \
+		 var-lib-systemd-pstore.mount; do
 		ln -sf "../$u" "$pkgdir/etc/systemd/system/local-fs.target.wants/$u"
 	done
 	# The hostname is hostnamed's file (rewritten atomically, so neither a
@@ -916,6 +934,9 @@ SKIP  shairport-sync.service
 SKIP  shairport-nexusq
 SKIP  shairport-sync.conf
 SKIP  61_airplay.nft
+SKIP  sendspin.service
+SKIP  sendspin-nexusq
+SKIP  63_sendspin.nft
 SKIP  roon-nexusq
 SKIP  roon.service
 SKIP  nexusq-roon-idle.service

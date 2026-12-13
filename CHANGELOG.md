@@ -6,6 +6,27 @@ All notable changes to Nexus Q Reloaded. Format follows
 
 ## [Unreleased]
 
+### Added — Sendspin, Music Assistant's own protocol (device **r141**, `sendspin-cli` **1.0.1-r0**, `nexusq-control` **r83**)
+
+Music Assistant could reach the Q only over AirPlay 1: 44.1 kHz/16-bit ALAC,
+shairport-sync at ~20 % of a core, and a blip at the start of every stream.
+The Q now runs `sendspin-cli` as a third PulseAudio input beside librespot and
+shairport-sync: a user unit (`sendspin.service`, `/usr/bin/sendspin-nexusq`)
+that advertises `_sendspin._tcp` on 8928 (`63_sendspin.nft`, Wi-Fi and
+Ethernet like the other players), takes its name from `device.json` and moves the one volume
+through `nexusq_vol`. The new `pmos/sendspin-cli` aport carries one patch so
+`--alsa-mixer` accepts a CTL device such as `nexusq_vol`. The bridge lists
+`sendspin` as a service the app can switch on (off by default: the player wakes
+the CPU 100 times a second even when idle) and restarts it
+after an update once it holds no stream. Measured on a contributor's Q on
+Ethernet, player started by hand against Music Assistant 2.10.16: FLAC
+44.1 kHz/24-bit at ~7 % of a core, no underrun, no start blip, one player
+entry across reboots. Open: pairing (`--allow-unpaired`, the trust AirPlay 1
+and Spotify zeroconf already have), the app, and
+the idle wakeups. The player's identity is in the persist store, so
+a reflash keeps it the same player. Contributed by Jarrett V (GitHub #14); the
+Ethernet rule, the persist store and the off default were added in review. Note: `docs/2026-12-12-sendspin-player.md`.
+
 ### Fixed — Roon shows a track playing and the Q is silent (device **r140**)
 
 Every 44.1 kHz track (most CD rips, Tidal and Qobuz) was silent through Roon,
