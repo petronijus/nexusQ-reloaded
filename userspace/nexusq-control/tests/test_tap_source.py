@@ -79,6 +79,7 @@ class Bridge:
         self.volume_reconciles = 0
 
     _reconcile_source = MOD.Bridge._reconcile_source
+    _boot_output_late = MOD.Bridge._boot_output_late  # never pending here
     _active_sink = MOD.Bridge._active_sink
     _sink_for_output = MOD.Bridge._sink_for_output
     _output_for_sink = MOD.Bridge._output_for_sink

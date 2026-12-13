@@ -64,6 +64,9 @@ class FakePulse:
     def set_default_sink(self, sink):
         self.default = sink
 
+    def forget_sinks(self):
+        pass
+
     def move_all_inputs(self, sink):
         pass
 
@@ -128,6 +131,8 @@ class Bridge:
         self.sent = []
         # inert: persisting the volume has its own tests (test_settings_persist.py)
         self.volumes = mock.Mock(settled=lambda oid: True, note=lambda *a: False, get=lambda oid: None)
+        self._boot_pending = True  # as Bridge.__init__ leaves it (TestStartupState)
+        self._boot_lock = threading.Lock()
 
     _active_sink = MOD.Bridge._active_sink
     _sink_for_output = MOD.Bridge._sink_for_output
@@ -135,6 +140,9 @@ class Bridge:
     _hdmi_sink_down = MOD.Bridge._hdmi_sink_down
     _set_output = MOD.Bridge._set_output
     _boot_output = MOD.Bridge._boot_output
+    _boot_output_late = MOD.Bridge._boot_output_late
+    _boot_try = MOD.Bridge._boot_try
+    _boot_cancel = MOD.Bridge._boot_cancel
     _reconcile_volume = MOD.Bridge._reconcile_volume
     _volume_cmd = MOD.Bridge._volume_cmd
     _restore_volume = MOD.Bridge._restore_volume
@@ -191,6 +199,11 @@ class TestStartupState(unittest.TestCase):
         self.assertIsNone(st["volume"])
         self.assertIsNone(st["muted"])
 
+    def test_a_boot_output_is_owed_from_the_start(self):
+        # no window between the boot thread giving up and pa_watch_thread
+        # looking: the debt exists before either thread runs (r81)
+        self.assertTrue(self.build(up=False)._boot_pending)
+
     def test_the_real_level_when_pulseaudio_is_up(self):
         b = self.build(up=True)
         st, _ = b.handle("getState", {})
@@ -223,7 +236,12 @@ class TestWatchThreadReconcilesOnSubscribe(Patched):
     """The Prague failure itself: a client holds a stale level, and no sink
     event comes. Subscribing must be enough to correct it."""
 
+    keep_boot = False  # the late boot output has its own tests
+
     def run_one_subscribe(self, b, lines=()):
+        if not self.keep_boot:
+            b._boot_pending = False  # this boot's output long done
+
         class Proc:
             stdout = PipeStdout(lines)
 
@@ -280,6 +298,125 @@ class TestBootOutput(Patched):
         b = Bridge(pulse, mixer, volume=None, muted=None, output="spdif")
         _, events = b._set_output({"output": "speaker"})
         self.assertEqual(events, [("outputChanged", {"output": "speaker"})])
+
+
+class TestBootOutputAfterPulseAudio(Patched):
+    """PulseAudio up only after _boot_output gave up (a slow first boot; the
+    silent v2.3.0 candidate image): its sinks are at 100 %, so the saved output
+    and level must follow when pa_watch_thread can subscribe or a sink appears
+    -- and never over a choice the user made meanwhile (2026-12-14)."""
+
+    def gave_up(self):
+        pulse = FakePulse(up=False)
+        mixer = FakeMixer(pulse, level=100)
+        b = Bridge(pulse, mixer, volume=None, muted=None, output="spdif")
+        b._boot_pending = True  # as Bridge.__init__ leaves it (TestStartupState)
+        b._restore_volume = mock.Mock()
+        b.volumes = mock.Mock(settled=lambda oid: False, note=lambda *a: False, get=lambda oid: None)
+        with mock.patch.object(MOD, "BOOT_OUTPUT", "speaker"):
+            b._boot_output(attempts=2, pause_s=0)
+        self.assertEqual(b.state["output"], "spdif", "nothing to switch to yet")
+        self.assertTrue(b._boot_pending, "still owed")
+        return pulse, b
+
+    def late(self, b):
+        with mock.patch.object(MOD, "BOOT_OUTPUT", "speaker"):
+            b._boot_output_late()
+
+    def test_the_output_follows_when_pulseaudio_comes(self):
+        pulse, b = self.gave_up()
+        pulse.up = True
+        with mock.patch.object(MOD, "BOOT_OUTPUT", "speaker"):
+            self.run_one_subscribe(b)
+        self.assertEqual(b.state["output"], "speaker")
+        self.assertEqual(b._restore_volume.call_args[0][0], "speaker")
+        self.assertFalse(b._boot_pending)
+
+    def test_a_sink_that_appears_after_the_subscribe(self):
+        # PulseAudio answers (auto_null only) when pa_watch_thread subscribes;
+        # the speaker's sink comes with a later 'new' event
+        pulse, b = self.gave_up()
+        self.late(b)  # the subscribe: no sink yet
+        pulse.up = True
+        kinds = MOD.pa_batch_kinds(["Event 'new' on sink #3\n"])
+        with mock.patch.object(MOD, "BOOT_OUTPUT", "speaker"):
+            MOD.pa_handle_batch(b, kinds)
+        self.assertEqual(b.state["output"], "speaker")
+
+    def test_done_once(self):
+        pulse, b = self.gave_up()
+        pulse.up = True
+        self.late(b)
+        self.assertEqual(b.state["output"], "speaker")
+        b.state["output"] = "spdif"  # the user's choice afterwards
+        self.late(b)  # a PulseAudio restart later
+        self.assertEqual(b.state["output"], "spdif", "a later subscribe never steers again")
+        self.assertEqual(b._restore_volume.call_count, 1)
+
+    def test_a_mute_meanwhile_cancels_it(self):
+        pulse, b = self.gave_up()
+        b._volume_cmd = mock.Mock(return_value=({}, []))
+        MOD.Bridge.handle(b, "toggleMute", {})
+        pulse.up = True
+        self.late(b)
+        self.assertEqual(b.state["output"], "spdif")
+        b._restore_volume.assert_not_called()
+
+    def test_an_output_chosen_meanwhile_cancels_it(self):
+        pulse, b = self.gave_up()
+        b._set_output = mock.Mock(return_value=({"output": "spdif"}, []))
+        with mock.patch.object(MOD, "_output_save"):
+            MOD.Bridge.handle(b, "setOutput", {"output": "spdif"})
+        pulse.up = True
+        self.late(b)
+        b._restore_volume.assert_not_called()
+        self.assertEqual(b._set_output.call_count, 1, "only the user's own switch")
+
+    def test_pa_watch_first_does_the_job(self):
+        # pa_watch_thread gets there before the boot thread's first try
+        pulse = FakePulse(up=True)
+        b = Bridge(pulse, FakeMixer(pulse, level=30), output="spdif")
+        b._boot_pending = True
+        b._set_output = mock.Mock(wraps=b._set_output)
+        self.late(b)
+        self.assertEqual(b.state["output"], "speaker")
+        with mock.patch.object(MOD, "BOOT_OUTPUT", "speaker"):
+            b._boot_output(attempts=1, pause_s=0)  # the boot thread, after it
+        self.assertEqual(b._set_output.call_count, 1, "once, not twice")
+
+    keep_boot = True
+    run_one_subscribe = TestWatchThreadReconcilesOnSubscribe.run_one_subscribe
+
+
+class TestWatchBacksOff(unittest.TestCase):
+    """No PulseAudio: each subscribe ends at once, and each pass costs pactl
+    runs, so the watch waits longer, up to 30 s; a subscribe that lasts resets it."""
+
+    def test_backoff(self):
+        class Proc:
+            stdout = PipeStdout([])
+
+            def kill(self):
+                pass
+
+        class Stop(Exception):
+            pass
+
+        sleeps = []
+
+        def sleep(s):
+            sleeps.append(s)
+            if len(sleeps) >= 8:
+                raise Stop
+
+        b = mock.Mock()
+        with (
+            mock.patch.object(MOD.subprocess, "Popen", return_value=Proc()),
+            mock.patch.object(MOD.time, "sleep", sleep),
+        ):
+            with self.assertRaises(Stop):
+                MOD.pa_watch_thread(b)
+        self.assertEqual(sleeps, [1, 2, 4, 8, 16, 30, 30, 30])
 
 
 class TestRelativeCommandsNeverGuess(Patched):

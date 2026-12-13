@@ -5847,6 +5847,8 @@ class Bridge:
             },
             "name": DEVICE_NAME,
         }
+        self._boot_pending = True  # until a boot output succeeds or the user chooses (_boot_try)
+        self._boot_lock = threading.Lock()
         threading.Thread(target=self._boot_output, daemon=True).start()
         threading.Thread(target=self._hdmi_watch, daemon=True).start()
         # The LED ring switch + schedule; its scheduler thread is started by
@@ -5866,43 +5868,79 @@ class Bridge:
         sink (probe-order dependent -- often the SPDIF), but this appliance's
         canonical output is the speaker. Steer to BOOT_OUTPUT once PA is up:
         the bridge is a system service that starts well before the user
-        session's PulseAudio, so retry in the background (~90 s), then give up
-        quietly (setOutput from the app still works).
+        session's PulseAudio, so retry in the background (~90 s).
 
         Applying via _set_output keeps everything consistent (streams moved,
         amp toggle, LED-tap monitor source, tray-icon link, state), and its
         events are broadcast: by now there ARE clients -- nexusq-mqtt connects
         within seconds of boot, the app whenever it likes -- and until r55 they
         kept the output and volume they had read before the switch.
+
+        Since r81 the job is not dropped after those ~90 s: a PulseAudio that
+        comes later (a slow first boot; a session that could not open ALSA, the
+        v2.3.0 candidate image, 2026-12-14) has every sink at its default --
+        100 %, unmuted, on a 25 W amplifier -- and only this puts the saved
+        level back. _boot_pending is True from the bridge's start until one
+        attempt succeeds or the user chooses an output or a level themselves
+        (_boot_cancel); pa_watch_thread tries again whenever it subscribes and
+        whenever a sink appears (_boot_output_late).
         """
-        # Since r59 the output the user last chose comes back (output.json in
-        # the persist store); the speaker is the fallback when nothing was
-        # chosen or the choice is not available at boot (HDMI with the TV off).
-        saved = _output_load()
-        if BOOT_OUTPUT not in OUTPUT_BY_ID:
-            return
-        for _ in range(attempts):
+        for i in range(attempts):
+            if self._boot_try():
+                return
+            if i + 1 < attempts:
+                time.sleep(pause_s)
+        log("boot output: PA not ready yet; the output and its volume follow when it is")
+
+    def _boot_try(self):
+        """One boot-output attempt. True when there is nothing left to do (done,
+        cancelled by the user, or no boot output configured). Serialised, so
+        the boot thread and pa_watch_thread never both run it."""
+        with self._boot_lock:
+            if not self._boot_pending:
+                return True
+            if BOOT_OUTPUT not in OUTPUT_BY_ID:
+                self._boot_pending = False
+                return True
+            # Since r59 the output the user last chose comes back (output.json
+            # in the persist store); the speaker is the fallback when nothing
+            # was chosen or the choice is not available at boot (HDMI with the
+            # TV off).
+            saved = _output_load()
             try:
-                if self._sink_for_output(BOOT_OUTPUT):
+                if not self._sink_for_output(BOOT_OUTPUT):
+                    return False
+                oid = BOOT_OUTPUT
+                if saved and saved != BOOT_OUTPUT and self._boot_available(saved):
+                    oid = saved
+                try:
+                    _, events = self._set_output({"output": oid})
+                except Err as e:
+                    if oid == BOOT_OUTPUT:
+                        raise
+                    log("boot output:", oid, "failed:", e.message, "- the speaker instead")
                     oid = BOOT_OUTPUT
-                    if saved and saved != BOOT_OUTPUT and self._boot_available(saved):
-                        oid = saved
-                    try:
-                        _, events = self._set_output({"output": oid})
-                    except Err as e:
-                        if oid == BOOT_OUTPUT:
-                            raise
-                        log("boot output:", oid, "failed:", e.message, "- the speaker instead")
-                        oid = BOOT_OUTPUT
-                        _, events = self._set_output({"output": oid})
-                    for event, data in events:
-                        self.broadcast(event, data)
-                    log("boot output ->", oid)
-                    return
-            except Exception:  # noqa: BLE001 - PA not up yet; retry
-                pass
-            time.sleep(pause_s)
-        log("boot output: PA never became ready, leaving PA's default")
+                    _, events = self._set_output({"output": oid})
+            except Exception:  # noqa: BLE001 - PA not up yet; try again later
+                return False
+            self._boot_pending = False
+        for event, data in events:
+            self.broadcast(event, data)
+        log("boot output ->", oid)
+        return True
+
+    def _boot_output_late(self):
+        """pa_watch_thread's turn at a boot output PulseAudio was not up for:
+        called on every (re)subscribe and whenever a sink appears."""
+        if getattr(self, "_boot_pending", False):
+            self._boot_try()
+
+    def _boot_cancel(self):
+        """The user chose an output or a level: a boot output still waiting for
+        PulseAudio must never come afterwards and switch, unmute or raise over
+        that choice. Lock-free on purpose (callers may hold self.lock, which
+        _boot_try takes inside _boot_lock)."""
+        self._boot_pending = False
 
     def _boot_available(self, oid):
         """Can the saved output be selected at boot? The soldered-on ones when
@@ -6217,10 +6255,12 @@ class Bridge:
                 "hostname": socket.gethostname(),
             }, []
         if method in ("setVolume", "adjustVolume", "setMuted", "toggleMute"):
+            self._boot_cancel()
             return self._volume_cmd(method, p)
         if method == "listOutputs":
             return self._list_outputs(), []
         if method == "setOutput":
+            self._boot_cancel()
             result, events = self._set_output(p)
             # Only the user's choice is remembered. _boot_output also goes
             # through _set_output, and its fallback to the speaker (the saved
@@ -7310,6 +7350,8 @@ def pa_handle_batch(bridge, kinds):
         # a sink appeared or went (HDMI, a Bluetooth speaker): the cached
         # sink list is out of date
         bridge.pulse.forget_sinks()
+        # ...and it may be the speaker a boot output was waiting for
+        bridge._boot_output_late()
     if kinds["server"]:
         # the default sink or source changed
         bridge._reconcile_source()
@@ -7327,8 +7369,10 @@ def pa_watch_thread(bridge):
     otherwise spam). Events are handled a burst at a time (pa_event_batches):
     each kind of change is acted on once per burst, not once per line."""
     env = {**os.environ, "PULSE_SERVER": PULSE_SERVER, "PULSE_COOKIE": PULSE_COOKIE}
+    quick = 0  # subscribes in a row that ended at once: PulseAudio is not there
     while True:
         proc = None
+        began = time.monotonic()
         try:
             proc = subprocess.Popen(
                 ["pactl", "subscribe"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, bufsize=0
@@ -7338,6 +7382,7 @@ def pa_watch_thread(bridge):
             # subscribe exits at once; the loop comes round again in a second.
             bridge._reconcile_volume()
             bridge._reconcile_source()
+            bridge._boot_output_late()
             for batch in pa_event_batches(proc.stdout.fileno()):
                 try:
                     pa_handle_batch(bridge, pa_batch_kinds(batch))
@@ -7354,7 +7399,11 @@ def pa_watch_thread(bridge):
                     proc.kill()
                 except OSError:
                     pass
-        time.sleep(1)  # subscribe ended (e.g. PA restart) — re-subscribe
+        # Subscribe ended (a PulseAudio restart): re-subscribe in a second. One
+        # that ended at once means no PulseAudio, and every pass costs a few
+        # pactl (~33 ms of an A9 core each): back off to 30 s while it stays away.
+        quick = quick + 1 if time.monotonic() - began < 2 else 0
+        time.sleep(min(30, 2 ** max(0, quick - 1)) if quick else 1)
 
 
 def main():

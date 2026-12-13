@@ -84,6 +84,9 @@ class TestEventBatches(unittest.TestCase):
             def _reconcile_source(self):
                 pass
 
+            # the late boot output (test_volume_reconcile.py): never pending here
+            _boot_output_late = MOD.Bridge._boot_output_late
+
         class Proc:
             stdout = PipeStdout(["Event 'change' on sink #1"] * 12)
 
