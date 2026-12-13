@@ -943,6 +943,356 @@ def local_zone(root=""):
     return None
 
 
+# --- Wi-Fi and Bluetooth on/off (Settings > Network, PROTOCOL §18) ----------
+# The app's switches for the radios. The wish lives in radios.json (in the
+# persist store, so it survives a flash like the other settings); the radios
+# themselves are NetworkManager's Wi-Fi switch and bluez's adapter power.
+# The kernel has no rfkill. NetworkManager would keep a Wi-Fi switched off
+# across a reboot in its own state file, so device r139 resets that file
+# before NetworkManager starts: every boot comes up with Wi-Fi ON, and only a
+# running bridge that sees the cable carrying the home network takes it off
+# again. A dead bridge therefore leaves Wi-Fi on, never off.
+RADIOS_CONF_PATH = os.environ.get("NEXUSQ_RADIOS_CONF", "/etc/nexusq/radios.json")
+# Wi-Fi off is only allowed while the cable carries the home network. When the
+# cable stops doing that for this long, Wi-Fi comes back on by itself, or a Q
+# with a dead switch port would be reachable by nobody; it goes off again once
+# the cable has been back for RADIO_ETH_BACK_S.
+RADIO_FALLBACK_S = 180
+RADIO_ETH_BACK_S = 60
+# The guard's tick: every 30 s while a radio is wished off (the fallback clock
+# needs it), every 5 min otherwise (holding Wi-Fi on against a stray
+# `nmcli radio wifi off`). A tick reads sysfs and /proc only; nmcli and
+# busctl run when the guard acts, or when bluetoothd has restarted.
+RADIO_CHECK_S = 30
+RADIO_IDLE_CHECK_S = 300
+RADIO_OFF_DELAY_S = 1.0  # the reply leaves before Wi-Fi goes (it may carry it)
+WLAN_FLAGS = "/sys/class/net/wlan0/flags"
+ETH_CARRIER = "/sys/class/net/eth0/carrier"
+BLUETOOTHD_PROCS = "/sys/fs/cgroup/system.slice/bluetooth.service/cgroup.procs"
+SETUPD_PROCS = "/sys/fs/cgroup/system.slice/nexusq-setupd.service/cgroup.procs"
+HCI0_SYSFS = "/sys/class/bluetooth/hci0"
+
+
+def _read_text(path):
+    try:
+        with open(path) as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def _default_route_dev(route_table, dev):
+    """Whether /proc/net/route (its text) has a default route through `dev`."""
+    for ln in (route_table or "").splitlines()[1:]:
+        cols = ln.split()
+        if len(cols) >= 8 and cols[0] == dev and cols[1] == "00000000" and cols[7] == "00000000":
+            return True
+    return False
+
+
+def _inode(path):
+    """A sysfs node's inode, None without it: a re-added device (hci0 after a
+    chip reset) is a new node with a new inode."""
+    try:
+        return os.stat(path).st_ino
+    except OSError:
+        return None
+
+
+def _cmd(*args, timeout=10):
+    """Run a command, return (rc, stdout); never raises."""
+    try:
+        r = subprocess.run(list(args), capture_output=True, text=True, timeout=timeout)
+        return r.returncode, r.stdout
+    except (OSError, subprocess.SubprocessError) as e:
+        log(f"{args[0]} failed:", e)
+        return -1, ""
+
+
+class Radios:
+    """The Wi-Fi and Bluetooth switches. Transport-free for the tests: `cmd`
+    runs a command and returns (rc, stdout), `read` returns a file's text or
+    None, `clock` is monotonic seconds, `on_change` gets a snapshot whenever
+    the guard changed a radio, `timer` is threading.Timer.
+
+    One lock covers every decide-and-apply step -- a switch from the app, the
+    delayed Wi-Fi off, a guard pass -- so none of them acts on a wish another
+    has already replaced."""
+
+    def __init__(self, path=None, cmd=None, read=None, clock=None, on_change=None, timer=None, ino=None):
+        self.path = path or RADIOS_CONF_PATH
+        self.cmd = cmd or _cmd
+        self.read = read or _read_text
+        self.clock = clock or time.monotonic
+        self.on_change = on_change or (lambda snap: None)
+        self.timer = timer or threading.Timer
+        self.ino = ino or _inode
+        self.lock = threading.RLock()
+        self.wish = self._load()
+        self.fallback = False  # Wi-Fi on although off was wished: the cable is down
+        self._eth_down_since = None
+        self._eth_up_since = None
+        self._off_timer = None  # the pending delayed Wi-Fi off
+        self._off_gen = 0  # which delayed off is the current one
+        self._bt_seen = None  # (bluetoothd, hci0) as last seen: a new either powers the adapter
+        self._bt_recheck = True
+        self._wake = threading.Event()
+
+    # --- persistence ------------------------------------------------------
+    def _load(self):
+        wish = {"wifi": True, "bluetooth": True}
+        try:
+            with open(self.path) as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            return wish
+        if isinstance(data, dict):
+            for k in wish:
+                if isinstance(data.get(k), bool):
+                    wish[k] = data[k]
+        return wish
+
+    def _persist(self, key, value):
+        """Disk first, memory second: a failed write leaves the wish as it
+        was, and the request fails with it."""
+        new = dict(self.wish)
+        new[key] = value
+        try:
+            write_json_through(self.path, new)
+        except OSError as e:
+            raise Err("unavailable", f"cannot persist the radio settings: {e}") from e
+        self.wish = new
+
+    # --- what the radios are doing ---------------------------------------
+    def wifi_radio(self):
+        rc, out = self.cmd("nmcli", "-t", "-f", "WIFI", "radio")
+        return out.strip() == "enabled" if rc == 0 else None
+
+    def wlan_up(self):
+        """wlan0's IFF_UP from sysfs, None without the interface. NetworkManager
+        takes the interface down with its Wi-Fi switch, so this follows the
+        radio without a process (measured on the Q, 2026-12-13)."""
+        flags = self.read(WLAN_FLAGS)
+        try:
+            return bool(int(flags.strip(), 16) & 1) if flags else None
+        except ValueError:
+            return None
+
+    def eth_lan(self):
+        """Whether the cable carries the home network: link up and the default
+        route through it (eth-direct, the cable to one PC, is never-default)."""
+        link = (self.read(ETH_CARRIER) or "").strip() == "1"
+        return link and _default_route_dev(self.read("/proc/net/route"), "eth0")
+
+    def eth(self):
+        """The cable for the app: link, address, home network."""
+        link = (self.read(ETH_CARRIER) or "").strip() == "1"
+        ip = None
+        rc, out = self.cmd("ip", "-4", "-o", "addr", "show", "eth0")
+        m = re.search(r"inet (\d+\.\d+\.\d+\.\d+)", out) if rc == 0 else None
+        if m:
+            ip = m.group(1)
+        return {"link": link, "ip": ip, "lan": self.eth_lan()}
+
+    def wifi_link(self):
+        """The joined network on wlan0: (ssid, signal %, ip), Nones when none."""
+        ssid = signal = ip = None
+        rc, out = self.cmd("nmcli", "-t", "-f", "IN-USE,SIGNAL,SSID", "dev", "wifi", "list", "--rescan", "no")
+        if rc == 0:
+            for ln in out.splitlines():
+                parts = ln.split(":", 2)
+                if len(parts) == 3 and parts[0] == "*":
+                    signal = int(parts[1]) if parts[1].isdigit() else None
+                    ssid = parts[2].replace("\\:", ":") or None
+                    break
+        rc, out = self.cmd("ip", "-4", "-o", "addr", "show", "wlan0")
+        m = re.search(r"inet (\d+\.\d+\.\d+\.\d+)", out) if rc == 0 else None
+        if m:
+            ip = m.group(1)
+        return ssid, signal, ip
+
+    def bt_powered(self):
+        rc, out = self.cmd("busctl", "get-property", "org.bluez", "/org/bluez/hci0", "org.bluez.Adapter1", "Powered")
+        if rc != 0:
+            return None  # no adapter or bluetoothd not up
+        return out.strip() == "b true"
+
+    def setup_active(self):
+        """A Bluetooth setup is open (nexusq-setupd running, or forced by
+        startSetupMode): it powers the adapter, and that must stand."""
+        if self.read(SETUP_FORCE_FLAG) is not None:
+            return True
+        return bool((self.read(SETUPD_PROCS) or "").strip())
+
+    def snapshot(self):
+        radio = self.wifi_radio()
+        ssid, signal, wip = self.wifi_link() if radio else (None, None, None)
+        bt = self.bt_powered()
+        with self.lock:
+            wish, fallback = dict(self.wish), self.fallback
+        return {
+            "wifi": {
+                "enabled": bool(radio),
+                "wanted": wish["wifi"],
+                "fallback": fallback,
+                "connected": bool(wip),
+                "ssid": ssid,
+                "signal": signal,
+                "ip": wip,
+            },
+            "ethernet": self.eth(),
+            "bluetooth": {"enabled": bool(bt), "wanted": wish["bluetooth"], "available": bt is not None},
+        }
+
+    # --- the switches -----------------------------------------------------
+    def _set_wifi_radio(self, on):
+        rc, _ = self.cmd("nmcli", "radio", "wifi", "on" if on else "off")
+        if rc != 0:
+            log(f"radios: nmcli radio wifi {'on' if on else 'off'} failed")
+        return rc == 0
+
+    def _set_bt(self, on):
+        rc, _ = self.cmd(
+            "busctl", "set-property", "org.bluez", "/org/bluez/hci0", "org.bluez.Adapter1", "Powered", "b",
+            "true" if on else "false",
+        )  # fmt: skip
+        return rc == 0
+
+    def _cancel_off(self):
+        if self._off_timer is not None:
+            self._off_timer.cancel()
+            self._off_timer = None
+
+    def set_wifi(self, enabled):
+        if not isinstance(enabled, bool):
+            raise Err("bad_request", "enabled must be true or false")
+        with self.lock:
+            if not enabled and not self.eth_lan():
+                raise Err("conflict", "Wi-Fi is the Q's only link to the home network: connect the cable first")
+            self._persist("wifi", enabled)
+            self.fallback = False
+            self._eth_down_since = self._eth_up_since = None
+            self._cancel_off()
+            if enabled:
+                self._set_wifi_radio(True)
+            else:
+                # After the reply, which may be travelling over this Wi-Fi.
+                # The guard leaves Wi-Fi alone while this is pending.
+                self._off_gen += 1
+                t = self.timer(RADIO_OFF_DELAY_S, self._delayed_off, args=(self._off_gen,))
+                t.daemon = True
+                self._off_timer = t
+                t.start()
+        self._wake.set()
+        snap = self.snapshot()
+        snap["wifi"]["enabled"] = enabled  # off lands a moment after the reply
+        return snap
+
+    def _delayed_off(self, gen):
+        with self.lock:
+            if gen != self._off_gen:
+                return  # replaced by a newer switch while it waited for the lock
+            self._off_timer = None
+            # The wish may have changed while this waited (a quick on again),
+            # or the cable gone: then Wi-Fi stays.
+            if not self.wish["wifi"] and self.eth_lan():
+                self._set_wifi_radio(False)
+
+    def set_bluetooth(self, enabled):
+        if not isinstance(enabled, bool):
+            raise Err("bad_request", "enabled must be true or false")
+        with self.lock:
+            if self.bt_powered() is None:
+                raise Err("unavailable", "the Bluetooth adapter is not up")
+            self._persist("bluetooth", enabled)
+            # An open Bluetooth setup keeps the adapter; off follows it.
+            if (enabled or not self.setup_active()) and not self._set_bt(enabled):
+                raise Err("internal", "bluez did not take the adapter power")
+        self._wake.set()
+        return self.snapshot()
+
+    # --- the guard --------------------------------------------------------
+    def check(self):
+        """One pass of the guard: hold the radios to the wish both ways, and
+        bring Wi-Fi back while the cable does not carry the home network.
+        Returns whether it changed a radio."""
+        with self.lock:
+            return self._check_wifi() | self._check_bt()
+
+    def _check_wifi(self):
+        up = self.wlan_up()
+        if self.wish["wifi"]:
+            self.fallback = False
+            self._eth_down_since = self._eth_up_since = None
+            # Down can also be a driver reset (the Wi-Fi watchdog): only a
+            # radio that NetworkManager reports off is switched on.
+            if up is False and self.wifi_radio() is False:
+                log("radios: Wi-Fi was off against the wish; on again")
+                return self._set_wifi_radio(True)
+            return False
+        if self._off_timer is not None:
+            return False  # the delayed off does it, after the reply
+        now = self.clock()
+        if self.eth_lan():
+            self._eth_down_since = None
+            if self._eth_up_since is None:
+                self._eth_up_since = now
+            back = now - self._eth_up_since >= RADIO_ETH_BACK_S
+            if up and (not self.fallback or back):
+                if self.fallback:
+                    log("radios: the cable is back; Wi-Fi off again")
+                self.fallback = False
+                return self._set_wifi_radio(False)
+            return False
+        self._eth_up_since = None
+        if self._eth_down_since is None:
+            self._eth_down_since = now
+        if now - self._eth_down_since < RADIO_FALLBACK_S:
+            return False
+        if not self.fallback:
+            log(f"radios: no home network on the cable for {RADIO_FALLBACK_S} s; Wi-Fi back on")
+            self.fallback = True
+            self._set_wifi_radio(True)
+            return True  # `fallback` is news even if nmcli failed (it is retried)
+        # Already back: act again only on a radio that is really off, not on a
+        # wlan0 the Wi-Fi watchdog is resetting.
+        if up is False and self.wifi_radio() is False:
+            return self._set_wifi_radio(True)
+        return False
+
+    def _check_bt(self):
+        if self.wish["bluetooth"]:
+            return False  # bluetoothd powers the adapter at every start
+        if self.setup_active():
+            self._bt_recheck = True  # off again once the setup is over
+            return False
+        # bluez powers the adapter whenever bluetoothd starts or hci0 comes
+        # back (a chip reset): ask bluez only when either is new, or after a
+        # setup.
+        seen = ((self.read(BLUETOOTHD_PROCS) or "").strip() or None, self.ino(HCI0_SYSFS))
+        if seen == self._bt_seen and not self._bt_recheck:
+            return False
+        self._bt_seen, self._bt_recheck = seen, False
+        if self.bt_powered():
+            return self._set_bt(False)
+        return False
+
+    def interval(self):
+        with self.lock:
+            idle = self.wish["wifi"] and self.wish["bluetooth"] and not self.fallback
+        return RADIO_IDLE_CHECK_S if idle else RADIO_CHECK_S
+
+    def run(self):
+        while True:
+            try:
+                if self.check():
+                    self.on_change(self.snapshot())
+            except Exception as e:  # noqa: BLE001 - the guard must not die
+                log("radios: check failed:", e)
+            self._wake.wait(self.interval())
+            self._wake.clear()
+
+
 class Brightness:
     """The brightness setting (the user's maximum), the ambient switch, and the
     scheduler that follows the sun. Transport-free like Ring: `send` is
@@ -5509,6 +5859,7 @@ class Bridge:
             on_wake=lambda: self.stats.bump("ambient_wakes"),
         )
         self.state["brightness"] = self.brightness.maximum()
+        self.radios = Radios(on_change=lambda snap: self.broadcast("networkChanged", snap))
 
     def _boot_output(self, attempts=45, pause_s=2):
         """Boot default OUTPUT: on a fresh boot PA's default is just its first
@@ -5891,6 +6242,14 @@ class Bridge:
             with self.lock:
                 self.state["theme"] = name
             return {"theme": name}, [("themeChanged", {"theme": name})]
+        if method == "getNetwork":
+            return self.radios.snapshot(), []
+        if method == "setWifiEnabled":
+            snap = self.radios.set_wifi(p.get("enabled"))
+            return snap, [("networkChanged", snap)]
+        if method == "setBluetoothEnabled":
+            snap = self.radios.set_bluetooth(p.get("enabled"))
+            return snap, [("networkChanged", snap)]
         if method == "getRing":
             return self.ring.snapshot(), []
         if method == "setRing":
@@ -7014,6 +7373,7 @@ def main():
     threading.Thread(target=bridge.stale_services.run, daemon=True).start()
     threading.Thread(target=bridge.ring.run, daemon=True).start()
     threading.Thread(target=bridge.brightness.run, daemon=True).start()
+    threading.Thread(target=bridge.radios.run, daemon=True).start()
     threading.Thread(target=bridge.release.run, daemon=True).start()
     threading.Thread(target=bridge.ota.run, daemon=True).start()
     publish_mdns()

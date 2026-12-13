@@ -390,7 +390,11 @@ in the app. This does not use the TCP/JSON envelope; it is a distinct NFC APDU l
 - **Requires** the companion app **installed + foreground**, screen on; **tap and hold
   steady ~5–10 s** (the reader's RATS activation NOKs if the phone moves).
 - **Payload** (since step-1 onboarding): compact JSON connection info, rebuilt per tap:
-  `{"v":1,"bt":"<BT MAC>","host":"<hostname>","ip":"<wlan0 IPv4>"|null,"prov":true|false}`.
+  `{"v":1,"bt":"<BT MAC>","host":"<hostname>","ip":"<LAN IPv4>"|null,"prov":true|false}`.
+  `ip` is the wlan0 address, else eth0's when the default route goes through it (a Q on
+  Ethernet, device r139; never eth-direct's 10.42.0.2); `prov` is true when a Wi-Fi
+  profile exists, or when setup has finished (`/etc/nexusq/setup.json`) and the Q is on a
+  wired home network — the rule `nexusq-setup-needed` follows.
   The app parses it: `prov=false` → jump into the setup wizard and connect over BT to `bt`;
   `prov=true` → connect over LAN to `ip` (fallback `<host>.local`). A non-JSON payload is
   still displayed as a plain text SnackBar (`NQ_NFC_MESSAGE` override, older devices).
@@ -1520,3 +1524,71 @@ network.
 `setWifi` (both paths, setupd r9) joins under a staging profile and replaces
 the old one only once the new one is up, so a wrong password keeps the old
 network. A `startSetupMode` re-provision still works on a set-up Q.
+
+## 18. Network — Wi-Fi and Bluetooth switches (nexusq-control r80+, app 1.29.0)
+
+Settings → Network: switch the Q's Wi-Fi off while it is on a cable, and its
+Bluetooth off when nothing pairs with it. Home Assistant gets the same two
+switches (nexusq-mqtt r20, `switch.<node>_wifi` / `_bluetooth`, entity
+category `config`) through the same methods.
+
+| Method | Params | Result |
+|---|---|---|
+| `getNetwork` | — | the snapshot below |
+| `setWifiEnabled` | `{enabled: bool}` | the snapshot; `conflict` when `false` and the cable does not carry the home network |
+| `setBluetoothEnabled` | `{enabled: bool}` | the snapshot; `unavailable` when the adapter is not up |
+
+Event `networkChanged` carries the snapshot after every switch, and whenever
+the Q changes a radio by itself (below).
+
+```json
+{"wifi": {"enabled": true, "wanted": false, "fallback": true, "connected": true,
+          "ssid": "Home", "signal": 71, "ip": "192.168.20.246"},
+ "ethernet": {"link": false, "ip": null, "lan": false},
+ "bluetooth": {"enabled": true, "wanted": true, "available": true}}
+```
+
+- `wanted` is the user's switch, kept in `/etc/nexusq/radios.json` (in the
+  persist store since device r139, so it survives a flash). `enabled` is what
+  the radio is doing.
+- `ethernet.lan`: link up **and** the default route through `eth0`. An
+  eth-direct cable to one PC has no default route, so it never counts.
+- `getNetwork` runs `nmcli` and `busctl` on the Q: it is not in `getState`,
+  and the app asks once per connection and then follows `networkChanged`.
+
+Rules the bridge enforces (the app only explains them):
+
+- **Wi-Fi off needs the cable.** Without `ethernet.lan` the request is
+  refused with `conflict`, because the Q would be unreachable. The radio goes
+  off about a second after the reply, which may travel over that Wi-Fi. A
+  `setWifiEnabled(true)` within that second cancels it.
+- **Wi-Fi comes back by itself.** When the cable has not carried the home
+  network for 180 s, the Q turns Wi-Fi on again and reports `fallback: true`.
+  The wish stays off. Once the cable has been back for 60 s, Wi-Fi goes off
+  again.
+- **The wish holds both ways.** A Wi-Fi switched off behind the bridge's back
+  (`nmcli` over ssh) is switched on again while the wish is on. The guard
+  ticks every 30 s while a radio is wished off and every 5 min otherwise. A
+  tick reads sysfs and `/proc` only: wlan0's IFF_UP flag follows
+  NetworkManager's switch.
+- **Every boot starts with Wi-Fi on.** NetworkManager would keep the switch
+  in its state file across reboots, so device r139 resets it before
+  NetworkManager starts. Only a running bridge that sees the cable on the home
+  network takes Wi-Fi off again, so a bridge that does not start leaves it on.
+- **Bluetooth off yields to a Bluetooth setup.** bluetoothd powers the adapter
+  at every start; the bridge powers it off again when a new bluetoothd
+  appears. While a setup is open (`nexusq-setupd` running, or
+  `startSetupMode`'s force flag), the adapter stays on, and it goes off once
+  the setup is over.
+- The kernel has no rfkill. The switches are NetworkManager's Wi-Fi radio
+  and bluez's `Adapter1.Powered`. The wish is written to disk before it
+  counts: a failed write fails the request and changes nothing.
+
+**The app follows the Q's addresses.** `getNetwork` gives the cable's and the
+Wi-Fi's IP. The app's TCP client keeps both, and a failed dial moves on to
+the next one. Before it sends `setWifiEnabled(false)`, the app opens a
+connection to the cable's address. If this phone cannot reach it (another
+VLAN, a guest network), the app sends nothing and says why (`unreachable`, an
+app-side error). After a successful `setWifiEnabled(false)`, the next dial
+goes to the cable's address. A cable that dies while Wi-Fi comes back is found
+the same way.
