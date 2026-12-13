@@ -108,6 +108,16 @@ vocabulary (`setMasterVolume`/`getMasterMute`/`setBrightness`/`setTheme`/`getPla
 Volume/mute act on the **currently-active output's PA sink** (input-agnostic —
 follows the selected output, and applies to any input feeding it).
 
+**Slider drags (control r78, app 1.28.3, GitHub #12).** The reply and the
+`volumeChanged` come at once, but the bridge writes the sink through one
+queue that keeps only the newest level, so a burst of `setVolume` costs a
+handful of writes. Every step is still answered with a `volumeChanged`, and
+those answers arrive after a dragging thumb has moved on: a client applies no
+volume from events while its own drag is on, and until the level it released
+on comes back (the companion app waits at most 1.5 s; mute from events always
+applies). Clients send drag steps at most every ~100 ms, and the release at
+once.
+
 **One volume (device r117, control r54).** That sink volume is the Q's only
 volume. librespot and shairport-sync drive it through the `nexusq_vol` ALSA
 control (`userspace/nexusq-alsa-vol`) and no longer attenuate in software

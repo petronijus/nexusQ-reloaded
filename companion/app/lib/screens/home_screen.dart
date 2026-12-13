@@ -375,6 +375,8 @@ class _HomeScreenState extends State<HomeScreen> {
                               child: Slider(
                                 value: s.volume.toDouble(),
                                 max: 100,
+                                onChangeStart: (_) =>
+                                    controller.beginVolumeDrag(),
                                 onChanged: (v) =>
                                     controller.setVolume(v.round()),
                                 onChangeEnd: (v) =>

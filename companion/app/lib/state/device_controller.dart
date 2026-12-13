@@ -286,7 +286,8 @@ class DeviceController extends ChangeNotifier with WidgetsBindingObserver {
     switch (e.event) {
       case 'volumeChanged':
         if (e.data['volume'] is num) {
-          state.volume = (e.data['volume'] as num).round();
+          final v = (e.data['volume'] as num).round();
+          if (!_volumeHeld(v)) state.volume = v;
         }
         if (e.data['muted'] is bool) state.muted = e.data['muted'] as bool;
       case 'themeChanged':
@@ -348,20 +349,87 @@ class DeviceController extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
-  // --- intents (optimistic local update + send) ---------------------------
-  void setVolume(int v) {
-    state.volume = v.clamp(0, 100);
-    state.muted = false;
-    notifyListeners();
+  // --- volume slider (GitHub #12) -----------------------------------------
+  // A drag reports ~30 steps a second. Sent as they come, the bridge answered
+  // each with a volumeChanged that arrived after the thumb had moved on, and
+  // writing those echoes into the state threw the thumb back to levels the
+  // drag had left. So while a drag is on, and until the Q has confirmed the
+  // level it ended on, the slider's own value is what the app shows; volume
+  // values from events are not applied (mute still is). Steps go out at most
+  // once per [volumeSendGap], always ending with the newest.
+
+  /// Shortest gap between two setVolume sends during a drag.
+  Duration volumeSendGap = const Duration(milliseconds: 100);
+
+  /// After the release, how long the app waits for the Q to confirm the
+  /// final level before it takes the Q's word again whatever it says.
+  Duration volumeSettle = const Duration(milliseconds: 1500);
+
+  bool _dragging = false;
+  int? _volumeTarget; // the level the app last asked for, until confirmed
+  DateTime? _volumeTargetUntil;
+  DateTime? _lastVolumeSend;
+  Timer? _volumeSendTimer;
+
+  int? _lastVolumeSent;
+
+  /// Whether a volume [v] from an event must not replace the app's own.
+  bool _volumeHeld(int v) {
+    if (_dragging) return true;
+    final target = _volumeTarget, until = _volumeTargetUntil;
+    if (target == null || until == null) return false;
+    if (v == target || DateTime.now().isAfter(until)) {
+      _volumeTarget = null; // confirmed, or waited long enough: the Q leads
+      return false;
+    }
+    return true; // an echo of a step the slider has already left
+  }
+
+  void _sendVolume() {
+    _volumeSendTimer?.cancel();
+    _volumeSendTimer = null;
+    _lastVolumeSend = DateTime.now();
+    _lastVolumeSent = state.volume;
     _client.notify('setVolume', {'volume': state.volume});
   }
 
-  /// The slider was let go at [v]. The Q already has it (setVolume while
-  /// dragging); when Spotify is what plays here, Spotify is told too, so its
+  /// The slider is being dragged: hold the app's own value against echoes.
+  void beginVolumeDrag() {
+    _dragging = true;
+  }
+
+  void setVolume(int v) {
+    state.volume = v.clamp(0, 100);
+    state.muted = false;
+    _volumeTarget = state.volume;
+    _volumeTargetUntil = DateTime.now().add(volumeSettle);
+    notifyListeners();
+    final last = _lastVolumeSend;
+    final since = last == null ? null : DateTime.now().difference(last);
+    if (since == null || since >= volumeSendGap) {
+      _sendVolume();
+    } else {
+      _volumeSendTimer ??= Timer(volumeSendGap - since, _sendVolume);
+    }
+  }
+
+  /// The slider was let go at [v]. The final level goes to the Q at once
+  /// (the throttle may still hold it), and the app keeps showing it until
+  /// the Q confirms it. When Spotify is what plays here, Spotify is told too, so its
   /// apps show the Q's volume. librespot cannot learn it any other way: it
   /// has no local control interface, and it re-reads its mixer only at the
   /// next play. The knob and Home Assistant do not reach Spotify until then.
   void commitVolume(int v) {
+    _dragging = false;
+    final level = v.clamp(0, 100);
+    if (state.volume != level) {
+      state.volume = level;
+      notifyListeners();
+    }
+    // the release always reaches the Q at once, whatever the throttle holds
+    if (_volumeSendTimer != null || _lastVolumeSent != level) _sendVolume();
+    _volumeTarget = level;
+    _volumeTargetUntil = DateTime.now().add(volumeSettle);
     if (transportRoute != TransportRoute.spotifyWeb ||
         state.nowPlaying.source != 'spotify') {
       return;
@@ -677,6 +745,7 @@ class DeviceController extends ChangeNotifier with WidgetsBindingObserver {
     }
     _retryTimer?.cancel();
     _queueTimer?.cancel();
+    _volumeSendTimer?.cancel();
     _stopHeartbeat();
     _evSub?.cancel();
     _connSub?.cancel();

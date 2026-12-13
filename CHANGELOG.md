@@ -30,6 +30,16 @@ resyncs in the same burst. On top of it:
   unmuted: one `pactl` per write instead of two. An unmute asked for by a step
   the drag has already replaced is still written.
 
+### Fixed — the volume slider's thumb jumps back while it is dragged (app **1.28.3+73**, GitHub #12)
+
+The app wrote every `volumeChanged` into the slider, and during a drag those
+were the bridge's late answers to steps the thumb had already left, so it
+snapped back and forth. While a drag is on, and until the Q confirms the
+level it ended on (at most 1.5 s), the slider's own value stands; mute from
+events still applies, and after that the Q leads again (the dome knob, Home
+Assistant). Steps go out at most every 100 ms instead of ~30 a second, and
+the release is sent at once.
+
 ### Fixed — the bridge stays in mDNS across an avahi restart (control **r78**)
 
 The bridge advertises `_nexusq._tcp` with one long-lived
