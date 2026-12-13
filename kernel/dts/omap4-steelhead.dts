@@ -821,8 +821,18 @@
 	#size-cells = <0>;
 
 	ethernet: ethernet@1 {
-		compatible = "usb424,9500";
+		/* LAN9500A, 0424:9e00 (microchip,lan95xx.yaml). The USB core binds
+		 * the node by reg; the compatible only has to name the right chip. */
+		compatible = "usb424,9e00";
 		reg = <1>;
+		/* Per-device factory Ethernet MAC. The board has no EEPROM, so
+		 * smsc95xx takes it from here (platform_get_ethdev_address()) or
+		 * makes up a random one on every boot. Stock's U-Boot read it from
+		 * the unit's device_info partition (mmcblk0p5, smsc95xx.mac_addr=)
+		 * onto the cmdline, which CONFIG_CMDLINE_FORCE closes for us. This
+		 * is the Prague Q's; nq-kernel-ota personalize writes each unit's
+		 * own, like local-mac-address on wifi@1. (2026-12-13.) */
+		local-mac-address = [f8 8f ca 20 3e 97];
 	};
 };
 

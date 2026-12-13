@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000082 Mon Sep 17 00:00:00 2001
+From: Petr Parkan Janda <petronijus@bastla.com>
+Subject: [PATCH] ARM: dts: omap4-steelhead: pin the factory Ethernet MAC in DT
+
+The LAN9500A (smsc95xx, USB on EHCI port 1) has no EEPROM on this board, so
+eth0 came up with a random MAC on every boot: a new DHCP identity, a new
+address, and every client that had learned the Q's cable address lost it.
+
+Stock's U-Boot reads the unit's factory data from the device_info partition
+(mmcblk0p5: "Info" magic, a count, then name=value lines) and appends it to
+the kernel command line: androidboot.wifi_macaddr=, smsc95xx.mac_addr=,
+board_steelhead_bluetooth.btaddr=. CONFIG_CMDLINE_FORCE discards that here,
+and mainline smsc95xx has no mac_addr parameter anyway.
+
+Mainline does take it from DT: smsc95xx_init_mac_address() calls
+platform_get_ethdev_address() on the USB device, whose of_node is this
+ethernet@1 child (bound by reg), and of_get_mac_address() reads
+local-mac-address. Pin the Prague unit's factory MAC (f8:8f:ca:20:3e:97 from
+its device_info) the same way 0043 pins the WiFi MAC; nq-kernel-ota personalize
+writes each unit's own value from its device_info.
+
+Also name the chip the board carries: the LAN9500A is 0424:9e00 ("usb424,9e00"
+in microchip,lan95xx.yaml), not the LAN9500's 9500.
+
+Signed-off-by: Petr Parkan Janda <petronijus@bastla.com>
+---
+ arch/arm/boot/dts/ti/omap/omap4-steelhead.dts | 12 +++++++++++-
+ 1 file changed, 11 insertions(+), 1 deletion(-)
+---
+diff --git a/arch/arm/boot/dts/ti/omap/omap4-steelhead.dts b/arch/arm/boot/dts/ti/omap/omap4-steelhead.dts
+--- a/arch/arm/boot/dts/ti/omap/omap4-steelhead.dts
++++ b/arch/arm/boot/dts/ti/omap/omap4-steelhead.dts
+@@ -821,8 +821,18 @@
+ 	#size-cells = <0>;
+ 
+ 	ethernet: ethernet@1 {
+-		compatible = "usb424,9500";
++		/* LAN9500A, 0424:9e00 (microchip,lan95xx.yaml). The USB core binds
++		 * the node by reg; the compatible only has to name the right chip. */
++		compatible = "usb424,9e00";
+ 		reg = <1>;
++		/* Per-device factory Ethernet MAC. The board has no EEPROM, so
++		 * smsc95xx takes it from here (platform_get_ethdev_address()) or
++		 * makes up a random one on every boot. Stock's U-Boot read it from
++		 * the unit's device_info partition (mmcblk0p5, smsc95xx.mac_addr=)
++		 * onto the cmdline, which CONFIG_CMDLINE_FORCE closes for us. This
++		 * is the Prague Q's; nq-kernel-ota personalize writes each unit's
++		 * own, like local-mac-address on wifi@1. (2026-12-13.) */
++		local-mac-address = [f8 8f ca 20 3e 97];
+ 	};
+ };
+ 

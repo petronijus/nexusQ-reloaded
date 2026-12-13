@@ -3,7 +3,7 @@
 # Modeled after linux-postmarketos-omap
 pkgname=linux-google-steelhead
 pkgver=6.18.48
-pkgrel=33
+pkgrel=34
 pkgdesc="Mainline kernel for Google Nexus Q"
 url="https://kernel.org"
 arch="armv7"
@@ -127,6 +127,7 @@ source="
 	0079-drm-pvrsgx-scale-the-SGX-core-clock-and-voltage-with-devfreq.patch
 	0080-ARM-dts-omap4-steelhead-GPU-DVFS-153.6-307.2-384-MHz-like-stock.patch
 	0081-rtc-twl-report-the-time-as-invalid-after-a-power-up-reset.patch
+	0082-ARM-dts-omap4-steelhead-factory-ethernet-MAC.patch
 "
 
 builddir="$srcdir/linux-$pkgver"
@@ -340,4 +341,5 @@ SKIP  0078-dt-bindings-gpu-img-powervr-sgx-allow-DVFS-on-the-OMAP4-SGX540.patch
 SKIP  0079-drm-pvrsgx-scale-the-SGX-core-clock-and-voltage-with-devfreq.patch
 SKIP  0080-ARM-dts-omap4-steelhead-GPU-DVFS-153.6-307.2-384-MHz-like-stock.patch
 SKIP  0081-rtc-twl-report-the-time-as-invalid-after-a-power-up-reset.patch
+SKIP  0082-ARM-dts-omap4-steelhead-factory-ethernet-MAC.patch
 "
