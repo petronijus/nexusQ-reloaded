@@ -170,7 +170,7 @@ PMAPORTS_URL="https://gitlab.postmarketos.org/postmarketOS/pmaports.git"
 # bumped pmaports' `required_pmbootstrap_version` to 3.11.0 and EVERY build --
 # OTA and full -- died in Phase 7b, mid-run, after all the staging work.
 # Set PMAPORTS_REF=main (or any ref) to deliberately track upstream again; bump
-# this pin together with PMBOOTSTRAP_REF, and re-verify that the four pmbootstrap
+# this pin together with PMBOOTSTRAP_REF, and re-verify that the six pmbootstrap
 # monkey patches in Phase 6b still apply (they only WARN when they miss, and
 # backend.py is load-bearing: without it abuild hangs in fakeroot under qemu).
 # 2026-12-01: moved from 11e89dfb (2026-08-16) to 34bb06b4 (2026-12-01). The
@@ -272,7 +272,7 @@ elif [ "$(printf '%s\n%s\n' "$_pmb_need" "$_pmb_have" | sort -V | head -1)" != "
     echo "  this image has $_pmb_have"
     echo "  Fix: bump ARG PMBOOTSTRAP_REF in the Dockerfile to >= $_pmb_need,"
     echo "       rebuild the image (docker build -t nexusq-builder .), and re-check"
-    echo "       that Phase 6b still reports all FOUR patches as applied."
+    echo "       that Phase 6b still reports all SIX patches as applied."
     echo "  (Or pin PMAPORTS_REF to an older pmaports commit.)"
     exit 1
 else
@@ -592,6 +592,7 @@ echo "=== Phase 6b: Patch pmbootstrap for Docker compatibility ==="
 APK_PY="/usr/lib/python3.12/site-packages/pmb/helpers/apk.py"
 PART_PY="/usr/lib/python3.12/site-packages/pmb/install/partition.py"
 BACKEND_PY="/usr/lib/python3.12/site-packages/pmb/build/backend.py"
+CHECKSUM_PY="/usr/lib/python3.12/site-packages/pmb/build/checksum.py"
 BLOCKDEV_PY="/usr/lib/python3.12/site-packages/pmb/install/blockdevice.py"
 
 sudo python3 << 'PATCH_APK'
@@ -743,6 +744,44 @@ else:
     print("  blockdevice.py: PATTERN NOT FOUND (pmbootstrap changed the mkdir call!)")
 PATCH_BLOCKDEV
 
+sudo python3 << 'PATCH_CHECKSUM'
+# THE Phase 7b "cp: cannot open .../chroot_native/home/pmos/build/APKBUILD for
+# reading: Permission denied" fix (2026-12-14). abuild 3.19.0_rc1 (Alpine edge,
+# the native chroot floats with the binary repo) rewrites the APKBUILD in
+# `abuild checksum` through `mktemp` + `mv`, so the result is mode 0600 and owned
+# by the chroot's pmos user (uid 12345). pmbootstrap's checksum.update() then
+# copies it back to pmaports with run.user() -- as the CONTAINER's pmos (uid
+# 1000), which cannot read a 0600 file of uid 12345. Every checksum in Phase 7b
+# failed, and the build died at Phase 7bc on crossdirect. abuild 3.18.0 edited the
+# file in place and kept its 0644, which is why this never showed before.
+# Upstream pmbootstrap (3.13.0) still has the same copy-back.
+#
+# Fix: make the rewritten APKBUILD world-readable inside the chroot (as root)
+# before the user-level copy-back. The copy itself stays a user copy, so the
+# pmaports APKBUILD keeps its owner, and nothing else in update() changes.
+path = "/usr/lib/python3.12/site-packages/pmb/build/checksum.py"
+with open(path) as f:
+    content = f.read()
+
+old = '    pmb.helpers.run.user(["cp", source, target])'
+new = ('    pmb.chroot.root(["chmod", "a+r", "/home/pmos/build/APKBUILD"])\n'
+       '    pmb.helpers.run.user(["cp", source, target])')
+
+if new in content:
+    print("  checksum.py: already patched (idempotent re-run)")
+elif content.count(old) == 1:
+    content = content.replace(old, new)
+    with open(path, "w") as f:
+        f.write(content)
+    print("  Patched checksum.py: rewritten APKBUILD made readable before the copy-back (abuild >= 3.19)")
+else:
+    print("  checksum.py: PATTERN NOT FOUND (pmbootstrap changed checksum.update!)")
+    # Fatal, unlike the other patches: Phase 7b carries on past checksum
+    # errors, so a miss here would surface hundreds of lines later as a
+    # misleading crossdirect or "missing in checksums" failure.
+    raise SystemExit(1)
+PATCH_CHECKSUM
+
 sudo python3 << 'PATCH_BACKEND'
 # THE fakeroot fix. ROOT CAUSE of the build hanging forever at
 # ">>> <pkg>: Entering fakeroot..." (device-google-steelhead reliably; any
@@ -815,6 +854,7 @@ sudo python3 -c "import py_compile; py_compile.compile('$APK_PY', doraise=True)"
 sudo python3 -c "import py_compile; py_compile.compile('$PART_PY', doraise=True)" && echo "    partition.py: OK"
 sudo python3 -c "import py_compile; py_compile.compile('$BACKEND_PY', doraise=True)" && echo "    backend.py: OK"
 sudo python3 -c "import py_compile; py_compile.compile('$BLOCKDEV_PY', doraise=True)" && echo "    blockdevice.py: OK"
+sudo python3 -c "import py_compile; py_compile.compile('$CHECKSUM_PY', doraise=True)" && echo "    checksum.py: OK"
 
 echo ""
 echo "=== Phase 6c: Pre-create /dev/loop* nodes (docker static /dev) ==="
