@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "version": "2.3.0",
-  "date": "2026-12-13",
+  "version": "2.3.1",
+  "date": "2026-12-14",
   "headline": "Ethernet without Wi-Fi, and a switch for each radio",
   "items": [
     {
@@ -23,10 +23,15 @@
       "icon": "fix",
       "title": "A cable address that stays",
       "text": "The Ethernet port keeps its factory MAC address, so the Q gets the same address on the cable after every restart."
+    },
+    {
+      "icon": "sound",
+      "title": "Your volume, kept after a flash",
+      "text": "After a flash or a slow start the Q keeps your saved volume, and Spotify's first connection no longer turns it up to full."
     }
   ],
   "packages": {
-    "nexusq-control": "0.1.0-r80",
+    "nexusq-control": "0.1.0-r82",
     "nexusqd": "0.1.0-r28",
     "nexusq-btagent": "0.1.0-r8",
     "nexusq-setupd": "0.1.0-r9",
@@ -43,7 +48,7 @@
     "alsa-utils": "1.2.16-r101",
     "alsa-utils-systemd": "1.2.16-r101",
     "alsa-utils-udev": "1.2.16-r101",
-    "librespot": "0.8.0-r100",
+    "librespot": "0.8.0-r101",
     "nexusq-sgx": "1.17.4948957-r1",
     "nexusq-sgx-mesa": "24.0.9-r0"
   }
