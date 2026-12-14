@@ -104,6 +104,12 @@ if [ "$GUIDE_VER" != "$VER" ]; then
     exit 1
 fi
 echo "  INSTALL.md marker says $GUIDE_VER"
+# A size or version left as a placeholder (@ZSZ@ ...) for after the build.
+if grep -nE '@[A-Z][A-Z0-9_]*@' INSTALL.md >&2; then
+    echo "ERROR: INSTALL.md still has the placeholders above. Fill them in from the" >&2
+    echo "       built artifacts before cutting $VER." >&2
+    exit 1
+fi
 
 # ...and so do the release notes every Q will announce. publish-ota-repo.sh
 # turns pmos/release-notes.json into the release.json the units' release watch

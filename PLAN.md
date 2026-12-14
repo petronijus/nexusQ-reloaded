@@ -2004,9 +2004,15 @@ Diagnosis in `docs/2026-11-14-spotify-connection-drop.md`; the upgrade and OTA i
 - [ ] **The diagnostics mode can restart a playing service right after a bridge restart**
       (`Diagnostics.step`, found in the 2026-11-14 review): its `busy` reads only the bridge's
       `nowPlaying`, empty in a new bridge. Use `_unit_streams` there too, as StaleUserServices does.
+- [ ] **librespot-nexusq's comment still says `--initial-volume` is SET** (lines 91–97): since
+      librespot r101 every Spirc takes `mixer.volume()`, so the flag is only defence in depth. Fix
+      the comment with the device package's next revision (not worth a pkgrel of its own).
+- [ ] **A round-trip test for every Spirc's read-then-write of the level**
+      (`userspace/nexusq-alsa-vol/tests/test_player_mappings.c` checks only Spotify's own grid):
+      arbitrary sink levels (15 %, 37 %, raw `pa_volume_t`) must move by a few units at most.
 - [ ] **A nexusq-diag check that each override installed is ours** (librespot, shairport-sync,
       speexdsp, alsa-utils at their aport's pkgver-rpkgrel).
-- [ ] **Offer 0007 (a rebuilt Spirc keeps the mixer's volume) upstream, and add the field log to
+- [ ] **Offer 0007 (every Spirc keeps the mixer's volume, r101) upstream, and add the field log to
       librespot PR #1871** — ask Petr before posting.
 - [ ] **A system upgrade is killed after 600 s mid-transaction** (`install_system_update`,
       `timeout=600`): on 2026-11-14 the cottage Q's 393-package upgrade from r117 died at package
