@@ -341,6 +341,9 @@ def _output_save(oid, path=None):
 # normal reboot the sink already agrees and nothing is written to it.
 VOLUME_CONF_PATH = os.environ.get("NEXUSQ_VOLUME_CONF", "/etc/nexusq/volume.json")
 VOLUME_SAVE_DELAY_S = 2.0
+# A rise of the sink this large in one event, not made by a bridge command, is
+# logged (_reconcile_volume): no front end steps the speaker up by 20 points.
+VOLUME_JUMP_LOG = 20
 # An output the store has never seen (a fresh install, not a flash of a unit
 # that already kept its level) starts at PulseAudio's default, which for the
 # speaker is 100 %: the first chime -- a phone connecting during setup -- then
@@ -6163,7 +6166,8 @@ class Bridge:
                 # read may predate a mute. Drop it; that write's own event
                 # and on_idle reconcile again (fleet review, GitHub #12).
                 return False
-            moved = vol != self.state["volume"] or muted != self.state["muted"]
+            was = self.state["volume"]
+            moved = vol != was or muted != self.state["muted"]
             if moved:
                 self.state["volume"] = vol
                 self.state["muted"] = muted
@@ -6174,6 +6178,13 @@ class Bridge:
             # noted after the command that replaced it.
             self.volumes.note(oid, vol, muted)
         if moved:
+            if was is not None and vol - was >= VOLUME_JUMP_LOG:
+                # Not a command of this bridge: the knob turns in small steps,
+                # so a jump this size came from something else writing the sink
+                # (a player's mixer, pactl). Named in the journal, because one
+                # such jump on the Prague Q (2026-12-14) was saved as the
+                # speaker's level and nothing said who set it.
+                log(f"volume: the sink went {was}% -> {vol}% ({self.state['output']}) without a bridge command")
             self.broadcast("volumeChanged", {"volume": vol, "muted": muted})
             self.airplay_volume.volume_changed(vol, muted)
         return moved

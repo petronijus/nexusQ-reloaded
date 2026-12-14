@@ -388,6 +388,31 @@ class TestBootOutputAfterPulseAudio(Patched):
     run_one_subscribe = TestWatchThreadReconcilesOnSubscribe.run_one_subscribe
 
 
+class TestAJumpIsNamed(Patched):
+    """A sink that rises 20 points or more in one event, not by a bridge
+    command, is logged with both levels (2026-12-14: an unexplained 15 -> 100 %
+    was saved as the speaker's level); the knob's small steps are not."""
+
+    def reconcile_to(self, level, start=15):
+        pulse = FakePulse(up=True)
+        mixer = FakeMixer(pulse, level=start)
+        b = Bridge(pulse, mixer, volume=start, muted=False, output="speaker")
+        mixer.level = level
+        with mock.patch.object(MOD, "log") as log:
+            b._reconcile_volume()
+        return [" ".join(map(str, c.args)) for c in log.call_args_list]
+
+    def test_a_jump_is_logged(self):
+        lines = self.reconcile_to(100)
+        self.assertTrue(any("15% -> 100%" in ln and "speaker" in ln for ln in lines), lines)
+
+    def test_a_knob_step_is_not(self):
+        self.assertEqual(self.reconcile_to(20), [])
+
+    def test_going_down_is_not(self):
+        self.assertEqual(self.reconcile_to(0, start=60), [])
+
+
 class TestWatchBacksOff(unittest.TestCase):
     """No PulseAudio: each subscribe ends at once, and each pass costs pactl
     runs, so the watch waits longer, up to 30 s; a subscribe that lasts resets it."""
