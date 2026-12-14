@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Petr Parkan Janda <petronijus@bastla.com>
+Date: Mon, 14 Dec 2026 09:19:58 +0100
+Subject: [PATCH 7/7] main: every Spirc takes the mixer's current volume
+
+---
+ src/main.rs | 10 +++++++++-
+ 1 file changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/src/main.rs b/src/main.rs
+index 4dfc91b..57b0c98 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -2045,7 +2045,15 @@ async fn main() {
+                     player.set_session(session.clone());
+                 }
+ 
+-                let connect_config = setup.connect_config.clone();
++                let mut connect_config = setup.connect_config.clone();
++                // Every Spirc takes over the volume the mixer has now: Spirc::new
++                // sets the mixer to connect_config.initial_volume, and the configured
++                // value only describes the moment the program started. Set later --
++                // when the first Spirc is built on a Discovery login minutes after
++                // the start, or after the old one shut down -- it would move the
++                // volume back to that moment's, which on a freshly flashed speaker
++                // is the sound server's default of 100 %.
++                connect_config.initial_volume = mixer.volume();
+ 
+                 let (spirc_, spirc_task_) = match Spirc::new(connect_config,
+                                                                 session.clone(),

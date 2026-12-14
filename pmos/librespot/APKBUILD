@@ -25,8 +25,10 @@
 #             failed, offline, or a close within 30 s of connecting), the dealer's
 #             subscriptions end with it, so the Spirc notices at once instead of at
 #             the next event.
-#  0007       ours: a Spirc built after the first one takes the mixer's current
-#             volume, not the program's --initial-volume. To be offered upstream.
+#  0007       ours: every Spirc takes the mixer's current volume, not the
+#             program's --initial-volume (r100: only a rebuilt one; r101: the
+#             first one too, which a Discovery login builds minutes after the
+#             start). To be offered upstream.
 # Applied to v0.8.0 they conflicted only in CHANGELOG.md (dropped), core's
 # dev-dependencies (tokio "test-util" for #1871's tests, without dev's [lints])
 # and one line of Session::shutdown(), where both PRs add a call: both are kept,
@@ -47,7 +49,7 @@
 pkgname=librespot
 pkgver=0.8.0
 # Alpine ships -r0. Kept far above it on purpose; see the warning above.
-pkgrel=100
+pkgrel=101
 pkgdesc="Open Source Spotify client library (Nexus Q build: survives a dropped Spotify connection)"
 url="https://github.com/librespot-org/librespot"
 arch="all !s390x !riscv64" # limited by cargo
@@ -60,7 +62,7 @@ source="librespot-$pkgver.tar.gz::https://github.com/librespot-org/librespot/arc
 	0004-connect-end-the-Spirc-on-Shutdown-even-when-disconne.patch
 	0005-main-create-a-new-session-on-a-discovery-login-inste.patch
 	0006-core-end-the-dealer-s-subscriptions-when-the-session.patch
-	0007-main-a-rebuilt-Spirc-keeps-the-mixer-s-current-volum.patch
+	0007-main-every-Spirc-takes-the-mixer-s-current-volume.patch
 	"
 # !check: as Alpine's (their note: "no test suite"). The patched tree's tests
 # run on a host with `cargo test --workspace` (pmos/librespot/upstream/README.md).
@@ -84,8 +86,12 @@ build() {
 		echo "librespot: Session::shutdown() leaves the dealer alone (PR #1787 missing)" >&2
 		return 1
 	}
-	grep -q 'connect_config.initial_volume = mixer.volume();' src/main.rs || {
-		echo "librespot: a rebuilt Spirc still resets the volume (0007 missing)" >&2
+	# ...for every Spirc: r100's 0007 had the same line inside
+	# `if spirc_started`, which leaves the first Spirc setting --initial-volume
+	# (after a flash: PulseAudio's 100 %).
+	grep -q 'connect_config.initial_volume = mixer.volume();' src/main.rs \
+		&& ! grep -q 'spirc_started' src/main.rs || {
+		echo "librespot: a Spirc still sets the volume of the program start (0007 missing)" >&2
 		return 1
 	}
 

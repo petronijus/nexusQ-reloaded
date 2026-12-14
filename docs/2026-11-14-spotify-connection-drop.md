@@ -60,7 +60,7 @@ seven patches on 0.8.0:
 |---|---|---|
 | 0001–0003 | PR #1871 (open, head `14c8637`) | When the AP connection closes, a write fails or the keep-alive times out, the session logs in again on the next AP with the last login's credentials and stays valid. Dealer, Connect registration, Spirc and player carry on; a key request made during the reset waits and is sent again on the new connection. |
 | 0004–0006 | PR #1787 (open, head `a1b5e44`) | When the session does end (the reconnect failed or took over 30 s, or the connection closed within 30 s of connecting), `Session::shutdown()` also ends the dealer's subscriptions, so the Spirc's streams end and it shuts down at once. |
-| 0007 | ours | A Spirc built after the first one takes `mixer.volume()` as its initial volume instead of the program's `--initial-volume`. |
+| 0007 | ours | A Spirc built after the first one takes `mixer.volume()` as its initial volume instead of the program's `--initial-volume`. Since r101 (2026-12-14) every Spirc does, the first included: without cached credentials the first one is built on the first Discovery login, and after a flash `--initial-volume` was PulseAudio's 100 % read before the bridge restored the saved level (CHANGELOG 2.3.1). |
 
 On v0.8.0 the PRs conflicted only in `CHANGELOG.md` (dropped), in core's
 dev-dependencies (tokio `test-util`, which #1871's tests need) and in one line
