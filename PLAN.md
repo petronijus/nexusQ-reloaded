@@ -2010,6 +2010,14 @@ Diagnosis in `docs/2026-11-14-spotify-connection-drop.md`; the upgrade and OTA i
 - [ ] **A round-trip test for every Spirc's read-then-write of the level**
       (`userspace/nexusq-alsa-vol/tests/test_player_mappings.c` checks only Spotify's own grid):
       arbitrary sink levels (15 %, 37 %, raw `pa_volume_t`) must move by a few units at most.
+- [ ] **First-boot errors seen again on v2.3.1** (`nq-captures/20261214-225827/`):
+      `userspace/nexusq-sgx/nq-sgx-fetch` gives the DDK's LICENSE only the TI origin (check whether
+      the Maemo mirror carries it), and `pmos/device-google-steelhead/nexusq-wifi-watchdog:420`
+      `wc -l < "$LOG" 2>/dev/null` lets ash's redirect error escape on a boot without the log.
+- [ ] **Report pmbootstrap's checksum copy-back under abuild 3.19 upstream** (`pmb/build/checksum.py`
+      `update()` copies the APKBUILD back with `run.user(["cp", …])`, which cannot read abuild 3.19's
+      0600 file of uid 12345): issue or MR, ask Petr before posting; drop `docker-build.sh`'s
+      PATCH_CHECKSUM once a `PMBOOTSTRAP_REF` bump carries the fix.
 - [ ] **A nexusq-diag check that each override installed is ours** (librespot, shairport-sync,
       speexdsp, alsa-utils at their aport's pkgver-rpkgrel).
 - [ ] **Offer 0007 (every Spirc keeps the mixer's volume, r101) upstream, and add the field log to

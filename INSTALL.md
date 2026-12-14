@@ -1,14 +1,14 @@
-<!-- RELEASE: v2.3.0 -->
+<!-- RELEASE: v2.3.1 -->
 # Nexus Q Reloaded -- Install Guide
 
-**This guide describes release `v2.3.0`** (device **r139**, `nexusqd` **r28**,
-`nexusq-control` **r80**, `nexusq-mqtt` **r20**, kernel-ota **r12**, rootfs-ab
+**This guide describes release `v2.3.1`** (device **r139**, `nexusqd` **r28**,
+`nexusq-control` **r82**, `nexusq-mqtt` **r20**, kernel-ota **r12**, rootfs-ab
 **r7**, `nexusq-setup` **r3**, `nexusq-setupd` **r9**, `nexusq-sgx` **r1**,
 `nexusq-sgx-mesa` **r0**, WiFi/BT firmware r3, `shairport-sync`
-**5.5.2-r102**, `librespot` **0.8.0-r100**, kernel **`6.18.48-r34`**, 80
+**5.5.2-r102**, `librespot` **0.8.0-r101**, kernel **`6.18.48-r34`**, 80
 patches through `0082`, with 0004 and 0032 dropped -- upstream fixed both).
 
-> **v2.3.0: Ethernet without Wi-Fi, and a switch for each radio.** A Q on a
+> **v2.3.1: the image release of v2.3.0 -- Ethernet without Wi-Fi, and a switch for each radio.** A Q on a
 > cable with the Wi-Fi off is found by the app, AirPlay, Spotify Connect and
 > Roon; the app (1.29.0) and Home Assistant switch the Wi-Fi and Bluetooth
 > radios; the Ethernet port keeps its factory MAC, so the cable address stays
@@ -144,8 +144,8 @@ touch the `bootloader` partition -- everything else can always be reflashed.
   `fastboot devices` (platform-tools 37.0.4, GitHub #11). A Linux live USB
   stick is the reliable way to flash from a Windows machine.
 - optional: micro-HDMI cable + display (to watch it boot)
-- release artifacts: `nexusq-boot-v2.3.0.img` (6.47 MiB), `nexusq-rootfs-v2.3.0-sparse.img.zst`
-  (**695 MiB** compressed, **2.83 GiB** decompressed; install `zstd` to decompress it, see §2), `sha256sums-v2.3.0.txt`
+- release artifacts: `nexusq-boot-v2.3.1.img` (6.47 MiB), `nexusq-rootfs-v2.3.1-sparse.img.zst`
+  (**692 MiB** compressed, **2.83 GiB** decompressed; install `zstd` to decompress it, see §2), `sha256sums-v2.3.1.txt`
   - _(History, kept because the upgrade advice still applies — the CURRENT kernel is
     `6.18.48-r0`; see the top of this guide.)_
     **The v1.11.0 kernel bumped to `6.12.12-r45` (`#46`; 44 patches through 0044)** --
@@ -161,7 +161,7 @@ touch the `bootloader` partition -- everything else can always be reflashed.
     the kernel changed, **coming from v1.10.1 flash BOTH `boot` and `userdata`** (a
     userdata-only flash would keep the r44 boot.img and miss patch 0044); coming from any
     earlier release flash both regardless. Flashing both is always safe. Verify against
-    `sha256sums-v2.3.0.txt`.
+    `sha256sums-v2.3.1.txt`.
   - _(Dev builds past v1.11.0 — v1.11.1/1.11.2/**v1.11.3** … **v1.11.9**, and
     **v1.12.0** (built 2026-08-10: MQTT health telemetry `nexusq-mqtt`, device
     r67; gates PASS, not yet flashed) — are **not
@@ -371,13 +371,13 @@ After that everything works, including `fastboot -S 100M flash userdata`.
 # dev builds since 2026-08-20 carry the small A/B-slot initramfs, still well
 # under the limit) -> 8 MB boot partition.
 # It MUST stay under 8 MB or U-Boot rejects the write (error=-27).
-# v2.3.0's boot image is kernel 6.18.48-r34 -- 80 patches through 0082 (r33 in
+# v2.3.1's boot image is kernel 6.18.48-r34 -- 80 patches through 0082 (r33 in
 # v2.1.1 to v2.2.0, r32 in v2.1.0). Flashing boot is always safe, and is
 # REQUIRED coming from any release on a different kernel revision -- every one
 # before v2.3.0.
 # (This comment described the v1.11.0 kernel, r45 on 6.12.12 at ~5.3 MiB, until
 #  2026-09-16 -- four kernel revisions after it stopped being true.)
-fastboot flash boot nexusq-boot-v2.3.0.img
+fastboot flash boot nexusq-boot-v2.3.1.img
 
 # Root filesystem -> userdata partition. The -S 100M chunking is REQUIRED:
 # the 2012 U-Boot has a ~150 MB download buffer and fails silently without it.
@@ -385,9 +385,9 @@ fastboot flash boot nexusq-boot-v2.3.0.img
 # zeros included, so the flash is correct even though U-Boot never erases userdata.
 # (A previous DONT_CARE-chunked sparse skipped zero blocks and left STALE eMMC data
 #  behind, which re-corrupted libpython and crashed python3 -- see CHANGELOG 1.6.0.)
-# The rootfs ships zstd-compressed (695 MiB -> 2.83 GiB sparse) -- decompress it first:
-zstd -d nexusq-rootfs-v2.3.0-sparse.img.zst   # -> nexusq-rootfs-v2.3.0-sparse.img
-fastboot -S 100M flash userdata nexusq-rootfs-v2.3.0-sparse.img
+# The rootfs ships zstd-compressed (692 MiB -> 2.83 GiB sparse) -- decompress it first:
+zstd -d nexusq-rootfs-v2.3.1-sparse.img.zst   # -> nexusq-rootfs-v2.3.1-sparse.img
+fastboot -S 100M flash userdata nexusq-rootfs-v2.3.1-sparse.img
 ```
 
 Expect boot + userdata to take **~3 minutes** total (the chunked userdata flash

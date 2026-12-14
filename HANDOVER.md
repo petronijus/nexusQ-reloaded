@@ -19,6 +19,16 @@ what was still open in them is below.
 | kernel | 6.18.48-r34 by `nq-kernel-ota` 2026-12-13 (eth0 keeps `f8:8f:ca:20:3e:97`; full diag clean, `nq-captures/20261213-223319/`) | not recorded on 2026-11-14 — read `uname -r`; v2.1.x wants r33 through `nq-kernel-ota` |
 | reach | cable (Kea reservation, Wi-Fi switched off in the app while it is in), USB gadget `172.16.43.1`, eth-direct `10.42.0.2` | only from the cottage LAN; the Tailscale hop wants a password not in 1Password |
 
+**v2.3.1 (2026-12-14): the image release.** The v2.3.0 candidate image was
+silent (no `audio` group for `user`, pmaports 2026-12-01) and was never
+published; v2.3.1 is it fixed, with `nexusq-control` r82 and `librespot`
+0.8.0-r101 (Spotify's first connection no longer sets the start-up level). The Prague Q runs
+the v2.3.1 image itself: rootfs in A/B slot a (committed 2026-12-14 10:11,
+written over ssh with `scripts/deploy-rootfs-slot.sh`, root's
+`authorized_keys` copied in by hand because the persist store does not carry
+it yet), kernel from the release boot.img through `nq-kernel-ota`; full
+diag clean after 12 h 48 min (`nq-captures/20261214-225827/`), speaker 15 %.
+
 **v2.3.0 released 2026-12-13** (OTA-only on the v2.1.1 image):
 device r139, `nexusq-control` r80, `nexusq-mqtt` r20, `nexusq-kernel-ota` r12
 and the kernel 6.18.48-r34 (CHANGELOG `[2.3.0]`); app 1.29.0+74 on Android

@@ -6,6 +6,104 @@ All notable changes to Nexus Q Reloaded. Format follows
 
 ## [Unreleased]
 
+## [2.3.1] — 2026-12-14 — the image release of 2.3.0, with its sound
+
+The flashable image of v2.3.0, plus `nexusq-control` r82 and `librespot`
+0.8.0-r101 by System update.
+The v2.3.0 candidate image was never published: flashed onto the Prague Q
+(rootfs into A/B slot a over ssh with `scripts/deploy-rootfs-slot.sh`, the
+release `boot.img` through `nq-kernel-ota`), it booted, kept everything in
+the persist store, and played into nothing.
+
+### Fixed — a freshly flashed Q is silent (image build)
+
+pmbootstrap adds the user to pmaports.cfg's `install_user_groups`, and since
+the pmaports pin of 2026-12-01 that list is `netdev,plugdev,wheel`:
+postmarketOS now leaves device access to systemd-logind's uaccess ACLs, which
+only a seat session gets. The Q's PulseAudio and players run in a lingering
+user manager with no seat, so without `audio` PulseAudio could open no ALSA
+device and its only sink was `auto_null`; Spotify and AirPlay played into it,
+Roon hit its start limit. Units in the field kept the groups from their
+older install, so only a fresh image had it.
+
+- `docker-build.sh` adds `user` to `audio` and `video` in the image (next to
+  pmaports.cfg, which stays upstream's) and refuses to emit an image where
+  that did not happen; `verify-rootfs.sh` checks it as section 12 (red on
+  the v2.3.0 candidate image, green on the old rootfs).
+
+### Fixed — a PulseAudio that comes up late leaves the speaker at 100 % (`nexusq-control` **r81**)
+
+The bridge steers to the saved output and puts back its saved volume once
+PulseAudio is up, and gave up after ~90 s. A PulseAudio later than that (the
+silent image above, a slow first boot) came up with every sink at its
+default, 100 % and unmuted, on the 25 W amplifier, and nothing put the saved
+level back. Measured on the Prague Q: once the groups were fixed, the speaker
+sink said 100 % against a saved 15 %.
+
+- The boot output is owed from the bridge's start until one attempt
+  succeeds; `pa_watch_thread` tries it whenever it subscribes and whenever a
+  sink appears, so there is no moment between the boot thread giving up and
+  the watch looking in which a PulseAudio arrival is missed. Attempts are
+  serialised and the switch happens once.
+- An output or a level the user chooses meanwhile (`setOutput`, a volume or
+  mute command) cancels it: a late boot output never switches, unmutes or
+  raises over the user's choice.
+- While PulseAudio is away, the watch backs off from 1 s to 30 s between
+  subscribes instead of running several `pactl` every second.
+- Caught by the fleet-safety review before the release: the first version
+  armed the retry only after the last failed attempt, and let a late run
+  override a mute made meanwhile.
+
+### Fixed — Spotify's first connection puts the speaker back to 100 % after a flash (`librespot` **0.8.0-r101**)
+
+librespot builds its Spotify Connect loop (the Spirc) on the first Discovery
+login, which on the Q is when a phone first picks it in Spotify, often hours
+after the start, and `Spirc::new` sets the mixer to `--initial-volume`. The
+wrapper gives it the sink's level read when librespot starts, and after a
+flash that is before the bridge has put the saved level back: PulseAudio's
+default of 100 %. Seen on the Prague Q's v2.3.1 trial boot: librespot logged
+`starting at the sink's 100%` at 01:23:42, the bridge restored the speaker at
+01:23:43, so the first Spotify connection would have set the 25 W amplifier
+to full volume. Our patch 0007 already made a *rebuilt* Spirc take the
+mixer's current volume (r100); it now does so for every Spirc, the first
+included, so building one never moves the volume. Applied to the Prague Q by
+restarting librespot at 15 % until the image carries r101.
+
+Still open: on the Prague Q's slot A, after the bridge put the speaker back
+at 15 % (2026-12-14 00:29:10), something set the sink to 100 % within the
+minute and the bridge saved it; the next boot then restored 100 %. No log
+names the writer: no Spirc was built then, the TV box only sends relative
+steps, Home Assistant sent nothing logged. `nexusq-control` **r82** closes
+that gap: a rise of the sink by 20 points or more in one event that no bridge
+command made is logged with both levels and the output (`volume: the sink
+went 15% -> 100% (speaker) without a bridge command`); the knob's steps and
+any fall are not.
+
+### Known issues
+
+- First boot after a flash logs two errors that recover by themselves (both
+  in 2.3.0 already): `nq-sgx-fetch` fails when git.ti.com does not deliver
+  the DDK's LICENSE, for which it has no second origin (its timer retries
+  and succeeds), and `nexusq-wifi-watchdog` line 420 lets ash's own
+  "can't open" for the not-yet-written log escape its `2>/dev/null`.
+- The keypad's `l4-wkup-clkctrl:0058` enable timeout (about 2 boots in 23,
+  docs/2026-10-11-keypad-clkctrl-enable-failure.md) is still open.
+
+### Fixed — every package checksum fails with abuild 3.19 (image build)
+
+Alpine edge moved abuild in the build's native chroot from 3.18.0 to
+3.19.0_rc1 between two builds on 2026-12-14. Its `abuild checksum` rewrites
+the APKBUILD through `mktemp` + `mv`, so the file comes back mode 0600 and
+owned by the chroot user (uid 12345), and pmbootstrap 3.11.0 (and 3.13.0,
+its newest release) copies it back to pmaports as the container's user,
+which cannot read it: `Permission denied` on all 19 aports, and the build
+died at crossdirect. `docker-build.sh` Phase 6b patches pmbootstrap's
+`checksum.update()` to make the file readable before the copy-back, next to
+its other pmbootstrap patches; the patch is idempotent, compile-checked, and
+stops the build when the line it anchors on is gone (a miss would otherwise
+surface hundreds of lines later). To be reported upstream to pmbootstrap.
+Every package of 2.3.1 was built by that abuild.
+
 ## [2.3.0] — 2026-12-13 — Ethernet without Wi-Fi, and a switch for each radio
 
 OTA-only on the v2.1.1 image: `device-google-steelhead` r139,

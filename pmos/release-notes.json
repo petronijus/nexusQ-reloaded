@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "version": "2.3.0",
-  "date": "2026-12-13",
+  "version": "2.3.1",
+  "date": "2026-12-14",
   "headline": "Ethernet without Wi-Fi, and a switch for each radio",
   "items": [
     {
@@ -23,6 +23,11 @@
       "icon": "fix",
       "title": "A cable address that stays",
       "text": "The Ethernet port keeps its factory MAC address, so the Q gets the same address on the cable after every restart."
+    },
+    {
+      "icon": "sound",
+      "title": "Your volume, kept after a flash",
+      "text": "After a flash or a slow start the Q keeps your saved volume, and Spotify's first connection no longer turns it up to full."
     }
   ]
 }
