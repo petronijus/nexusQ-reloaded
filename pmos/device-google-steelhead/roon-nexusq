@@ -103,8 +103,15 @@ NQ_HOST="$(printf '%s' "$NQ_NAME" | tr -c 'A-Za-z0-9-' '-' | sed 's/^-*//; s/-*$
 # can never grab hw and fight PulseAudio. PA reads the capture side
 # (hw:RoonLoop,1,0 -> roon_in source -> module-loopback -> default sink), loaded
 # below, so Roon audio follows the app's output choice like every other input.
-# The PA source holds the loopback at s16le/48k FIRST, which constrains Roon's
-# playback side to 48 kHz (RAAT reads the capability and converts itself).
+# Something must hold the capture side at s16le/2ch/48 kHz at all times, which
+# constrains Roon's playback side to 48 kHz (snd-aloop makes each side follow the
+# other; RAAT reads the capability and converts itself). While roon_in is awake
+# that is the PA source; while nexusq-roon-idle has it suspended, the guard holds
+# the capture side itself (NQ_HOLD_RATE). Without that hold Roon opened the loop
+# at the track's own rate and every 44.1 kHz track was silent (2026-12-15).
+# An ALSA rate pin inside the sandbox is NOT an option: the sandbox's alsa-lib
+# 1.2.8 then failed RAAT's format probe ("snd_pcm_hw_params_any: Operation not
+# permitted") and RAATServer restarted every ~35 s (tried live 2026-12-15).
 # latency_msec=250: the loopback cushion proven smooth in the live bring-up
 # (2026-07-17). Together with RAAT's own RT scheduling (user@10000 LimitRTPRIO)
 # and the Core-side Device Setup "Buffer Size", this is the anti-choppiness set.

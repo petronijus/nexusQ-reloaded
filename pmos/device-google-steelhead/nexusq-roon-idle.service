@@ -23,11 +23,21 @@ ConditionUser=10000
 Environment=NQ_WATCH_MODE=producer
 Environment=NQ_PRODUCER_PCM=/proc/asound/RoonLoop/pcm0p/sub0/status
 # The other end of the same cable: PulseAudio holds hw:RoonLoop,1,0 open exactly
-# while roon_in is not suspended. The guard compares it with the producer on
+# while roon_in is not suspended (the guard's own hold below is told apart by
+# its owner_pid). The guard compares it with the producer on
 # every poll and undoes any resume that did not come from itself (a live module
 # reload did that on 2026-09-01 and the amp ran for 4.75 days in silence).
 Environment=NQ_CONSUMER_PCM=/proc/asound/RoonLoop/pcm1c/sub0/status
 Environment=NQ_UAC2_SOURCE=roon_in
+# While roon_in is suspended the guard holds hw:RoonLoop,1,0 itself at roon_in's
+# format, which keeps Roon's playback side at 48 kHz. Without it Roon opened the
+# loop at the track's rate and every 44.1 kHz track was silent (2026-12-15).
+# Must match roon_in's load-module line in roon-nexusq. Producer mode holds at
+# NQ_UAC2_RATE (48000) by default even without these lines, so a unit that took
+# the new script by OTA while systemd still caches the old unit gets the fix on
+# the guard's next start; they are spelled out here to be explicit.
+Environment=NQ_HOLD_RATE=48000
+Environment=NQ_HOLD_CHANNELS=2
 ExecStart=/usr/bin/nq-uac2-silence
 # On stop it resumes the source it may have suspended, so Roon is never left
 # muted by its own guard; give the trap room to run.

@@ -36,11 +36,24 @@ source RESUMES it, which would undo the sleep on the spot.
 Producer mode reads no audio at all and so has no reader to notice anything; it
 watches two /proc files instead -- the producer's PCM (should the source be
 awake?) and the CAPTURE side of the same aloop cable, which PulseAudio holds open
-exactly while the source is not suspended (is it awake?). The two are compared
+exactly while the source is not suspended (is it awake?) -- apart from the
+guard's own hold below, told apart by its owner_pid. The two are compared
 on every poll. Trusting only its own `asleep` flag cost the Prague Q 4.75 days
 of a powered amplifier and a resampling PulseAudio in silence (2026-09-06): a
 live module reload had resumed `roon_in` behind the guard's back on Sep 1, the
 guard was asleep on paper, and nothing ever looked.
+
+Producer mode can also HOLD the cable's format while the source sleeps
+(NQ_HOLD_RATE). snd-aloop makes each side of a cable follow the other's format,
+so whoever has the capture side configured decides what the producer may open.
+Awake, that is PulseAudio at roon_in's 48 kHz. Suspended, PA closes it -- and
+Roon then opened the loop at the track's own rate, PA could not resume at 48 kHz
+("Resume failed, couldn't restore original sample settings"), and every 44.1 kHz
+track was silent while Roon showed it playing (2026-12-15). So once PA has let
+go, the guard opens the capture side itself at the source's format and never
+starts it: no reads, no wakeups, nothing to cost CPU. It lets go again before
+every resume, by which time the producer is open at 48 kHz and holds the format
+by itself.
 """
 
 import os
@@ -92,12 +105,23 @@ def other_end(producer_pcm):
 # of the last command we sent. Measured 2026-09-06 on the Q: `suspend-source
 # roon_in 1` -> `pcm1c/sub0/status` reads `closed` within a second, `... 0` ->
 # `state: RUNNING`. An external resume (a module reload, a hand-typed pactl, a
-# re-route by nexusq-control) shows up here and nowhere else.
+# re-route by nexusq-control) shows up here and nowhere else. While the source
+# sleeps the guard may hold this side itself (`state: PREPARED`, owner_pid =
+# ours); consumer_open() does not count that as PulseAudio.
 CONSUMER_PCM = os.environ.get("NQ_CONSUMER_PCM", "") or other_end(PRODUCER_PCM)
 # PulseAudio applies suspend/resume asynchronously, so the two files disagree
 # for a moment after every command we send. Only a disagreement that survives
 # this many consecutive polls (5 x 0.2 s = 1 s) is real and gets acted on.
 CONSUMER_CONFIRM = int(os.environ.get("NQ_CONSUMER_CONFIRM", "5"))
+
+# Hold the cable's format while the source sleeps (see the module docstring).
+# On by default in producer mode, at the source's rate (NQ_UAC2_RATE), so the
+# fix does not depend on the unit file: an OTA-replaced script picks it up on
+# its next start even while systemd still has the old unit cached.
+# NQ_HOLD_RATE=0 turns it off. The format must be exactly the PA source's: it
+# is what the producer will be allowed to open, and what PA reopens with.
+HOLD_RATE = int(os.environ.get("NQ_HOLD_RATE", os.environ.get("NQ_UAC2_RATE", "48000") if MODE == "producer" else "0"))
+HOLD_CHANNELS = int(os.environ.get("NQ_HOLD_CHANNELS", "2"))
 
 SOURCE = os.environ.get("NQ_UAC2_SOURCE", "usb_in")
 RATE = int(os.environ.get("NQ_UAC2_RATE", "48000"))
@@ -279,11 +303,117 @@ def kill(proc):
         pass
 
 
+def alsa_name(status_path):
+    """The ALSA device for a /proc PCM status path:
+    /proc/asound/RoonLoop/pcm1c/sub0/status -> hw:CARD=RoonLoop,DEV=1,SUBDEV=0.
+    Anything else derives nothing: a device to hold is never guessed."""
+    m = re.fullmatch(r"/proc/asound/([^/]+)/pcm([0-9]+)[pc]/sub([0-9]+)/status", status_path)
+    if not m:
+        return ""
+    return f"hw:CARD={m.group(1)},DEV={m.group(2)},SUBDEV={m.group(3)}"
+
+
+class Hold:
+    """The aloop capture side, opened and configured but never started.
+
+    Measured on the Q 2026-12-15: with hw:RoonLoop,1,0 held like this at
+    s16le/2ch/48 kHz, an open of the playback side is offered 48000-48000 Hz and
+    S16_LE only (44100 and S32_LE -> -EINVAL), and snd_pcm_hw_params_any still
+    returns 0, so RAAT's format probe passes. Released, it is offered
+    8000-768000 Hz again."""
+
+    SND_PCM_STREAM_CAPTURE = 1
+    SND_PCM_NONBLOCK = 1  # a busy device must fail now, not block the loop
+    SND_PCM_FORMAT_S16_LE = 2
+    SND_PCM_ACCESS_RW_INTERLEAVED = 3
+    LATENCY_US = 500000
+
+    def __init__(self, name, rate, channels):
+        self.name = name
+        self.rate = rate
+        self.channels = channels
+        self.pcm = None
+        self._lib = None
+        self._complained = False
+        self._retry_at = None  # after a failure, no new attempt before this
+
+    @property
+    def enabled(self):
+        return bool(self.name) and self.rate > 0
+
+    @property
+    def held(self):
+        return self.pcm is not None
+
+    # A failure is retried, but not every poll: a missing library or a config
+    # error would otherwise cost a dlopen/open five times a second, forever.
+    RETRY_S = 30
+
+    def _fail(self, msg):
+        # Logged once per failure streak.
+        if not self._complained:
+            log(f"cannot hold {self.name}: {msg} (retrying every {self.RETRY_S} s)")
+            self._complained = True
+        self._retry_at = time.monotonic() + self.RETRY_S
+        return False
+
+    def take(self):
+        if self.held:
+            return True
+        if not self.enabled:
+            return False
+        if self._retry_at is not None and time.monotonic() < self._retry_at:
+            return False
+        import ctypes  # here, not at the top: silence mode never holds anything
+
+        if self._lib is None:
+            try:
+                self._lib = ctypes.CDLL("libasound.so.2")
+            except OSError as e:
+                return self._fail(f"libasound: {e}")
+        pcm = ctypes.c_void_p()
+        r = self._lib.snd_pcm_open(
+            ctypes.byref(pcm), self.name.encode(), self.SND_PCM_STREAM_CAPTURE, self.SND_PCM_NONBLOCK
+        )
+        if r < 0:
+            return self._fail(f"open: {os.strerror(-r)}")
+        r = self._lib.snd_pcm_set_params(
+            pcm,
+            self.SND_PCM_FORMAT_S16_LE,
+            self.SND_PCM_ACCESS_RW_INTERLEAVED,
+            self.channels,
+            self.rate,
+            0,
+            self.LATENCY_US,
+        )
+        if r < 0:
+            self._lib.snd_pcm_close(pcm)
+            return self._fail(f"set_params {self.rate} Hz: {os.strerror(-r)}")
+        self.pcm = pcm
+        self._complained = False
+        self._retry_at = None
+        log(f"holding {self.name} at s16le/{self.channels}ch/{self.rate} Hz")
+        return True
+
+    def release(self):
+        # Clear first: a signal handler that releases again in between must
+        # find nothing to close (a double snd_pcm_close aborts under musl).
+        pcm, self.pcm = self.pcm, None
+        if pcm is not None:
+            self._lib.snd_pcm_close(pcm)
+
+
 class Watcher:
     def __init__(self):
         self.proc = None
         self.asleep = False
         self.stop = False
+        self.hold = Hold(alsa_name(CONSUMER_PCM), HOLD_RATE, HOLD_CHANNELS)
+        # Has PulseAudio been seen holding the capture side since we started?
+        # Until then the source may not even be loaded yet (the first Roon
+        # enable downloads RoonBridge first), and a hold taken now would make
+        # roon-nexusq's load-module fail with EBUSY.
+        self.pa_seen = False
 
     # -- awake: watch through PulseAudio ---------------------------------
     def start_awake(self):
@@ -413,10 +543,17 @@ class Watcher:
             return None
         try:
             with open(CONSUMER_PCM) as f:
-                first = f.readline().strip()
+                text = f.read()
         except OSError:
             return None
-        return first != "closed"
+        if text.split("\n", 1)[0].strip() == "closed":
+            return False
+        # Our own hold is not PulseAudio holding it.
+        if self.hold.held:
+            m = re.search(r"^owner_pid\s*:\s*([0-9]+)", text, re.M)
+            if m and int(m.group(1)) == os.getpid():
+                return False
+        return True
 
     def run_producer(self):
         """Suspend while nothing feeds the source; resume the moment something
@@ -434,9 +571,14 @@ class Watcher:
         while not self.stop:
             active = self.producer_active()
             held = self.consumer_open()
+            if held is True:
+                self.pa_seen = True
             if self.asleep:
                 if active:
                     t0 = time.monotonic()
+                    # Let go first: PA cannot reopen a capture side we hold. The
+                    # producer is open by now and keeps the format by itself.
+                    self.hold.release()
                     suspend(False)
                     self.asleep = False
                     log(f"producer opened {PRODUCER_PCM} -> source resumed ({(time.monotonic() - t0) * 1000:.0f} ms)")
@@ -450,6 +592,9 @@ class Watcher:
                             log("source resumed behind our back (producer still closed) -> re-suspended")
                 else:
                     disagree = 0
+                    # PA has let go of the capture side: hold its format.
+                    if held is False and self.pa_seen and self.hold.enabled and not self.hold.held:
+                        self.hold.take()
             elif active:
                 idle_since = None
                 if held is False:
@@ -545,6 +690,7 @@ class Watcher:
         self.stop = True
         kill(self.proc)
         self.proc = None
+        self.hold.release()
         if self.asleep:
             suspend(False)
         sys.exit(0)
@@ -558,6 +704,7 @@ def main():
     try:
         return w.run()
     finally:
+        w.hold.release()
         if w.asleep:
             suspend(False)
         _cli.close()
