@@ -6,6 +6,51 @@ All notable changes to Nexus Q Reloaded. Format follows
 
 ## [Unreleased]
 
+### Fixed — Roon shows a track playing and the Q is silent (device **r140**)
+
+Every 44.1 kHz track (most CD rips, Tidal and Qobuz) was silent through Roon,
+while Roon showed it playing; 48 kHz material played. Found on a unit on
+2026-12-15: Roon's loopback ran at 44100 Hz while PulseAudio's `roon_in`
+source, loaded at 48 kHz, logged `Resume failed, couldn't restore original
+sample settings` 791 times in 16 minutes, and the idle guard's resume of it
+failed once a second.
+
+- Cause: snd-aloop makes each side of a cable follow the format of the other.
+  `roon-nexusq` relied on `roon_in` holding the capture side at 48 kHz before
+  Roon opened its side, but the idle guard (`nexusq-roon-idle`, 2026-08-28)
+  suspends `roon_in` whenever Roon is idle, which closes the capture side.
+  Roon then probed a device taking 8–768 kHz in any format and opened it at
+  the track's own rate.
+- Fixed in the idle guard (`nq-uac2-silence`, producer mode, `NQ_HOLD_RATE`):
+  once PulseAudio has let go of the capture side, the guard opens it itself at
+  `roon_in`'s s16le/2ch/48 kHz and never starts it — no reads, no wakeups —
+  and releases it before every resume. Its own hold is told apart from
+  PulseAudio's by `owner_pid`, so the reconciliation does not fight it. On by
+  default in producer mode at `NQ_UAC2_RATE` (`NQ_HOLD_RATE=0` turns it off;
+  USB audio's silence mode never holds), and taken only once PulseAudio has
+  been seen holding the capture side, so a first Roon enable that loads
+  `roon_in` late is not refused with EBUSY. A failing hold retries every 30 s.
+- **After the OTA, the running guard keeps the old code** until it restarts:
+  turn Roon off and on in the app, or reboot. Because the hold is the
+  script's default, that restart is enough even while the user manager still
+  has the r139 unit cached.
+- Short windows remain where nothing holds the capture side: up to ~0.4 s
+  after the source is suspended, the 86–173 ms between release and PA's
+  reopen, and a guard restart. A 44.1 kHz open inside one still reproduces
+  the old fault until Roon next closes the device.
+- Checked on the unit: with the hold, Roon's side is offered 48000–48000 Hz,
+  S16_LE only, and RAAT's probe lists only `48000/16`; the guard resumed
+  `roon_in` 86 ms after Roon opened its side.
+- Not an ALSA rate pin inside the Roon sandbox: tried live, the sandbox's
+  alsa-lib 1.2.8 then failed RAAT's format probe (`snd_pcm_hw_params_any:
+  Operation not permitted`) and RAATServer restarted every ~35 s.
+- Tests: eleven new cases in `tests/test_uac2_silence_producer.py` (hold
+  taken only once PA has been seen and has let go, released before every
+  resume and on shutdown, closed once when a signal interrupts the release,
+  backed off after a failure, on by default in producer mode only, our own
+  hold never read as a resume behind our back), each seen failing with its
+  part of the fix removed.
+
 ## [2.3.1] — 2026-12-14 — the image release of 2.3.0, with its sound
 
 The flashable image of v2.3.0, plus `nexusq-control` r82 and `librespot`

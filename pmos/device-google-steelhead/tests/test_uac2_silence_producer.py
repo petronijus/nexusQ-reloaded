@@ -207,6 +207,237 @@ class ProducerLoop(unittest.TestCase):
         self.assertEqual(self.suspends, [True])
 
 
+class HoldWhileAsleep(ProducerLoop):
+    """2026-12-15: with roon_in suspended nothing held the aloop capture side, so
+    Roon opened the loop at the track's own rate and every 44.1 kHz track was
+    silent. The guard now holds the capture side at the source's format while
+    the source sleeps, and must let go before PulseAudio needs it back."""
+
+    def setUp(self):
+        super().setUp()
+        # Same loop, with the hold configured; a fake Hold that does to the
+        # /proc file what the real one does to the device.
+        self.mod.HOLD_RATE = 48000
+        self.events = []  # ("suspend", on) / ("take",) / ("release",) in order
+        self.mod.suspend.side_effect = self.ordered_suspend
+        mock.patch.object(self.mod.Hold, "take", autospec=True, side_effect=self.fake_take).start()
+        mock.patch.object(self.mod.Hold, "release", autospec=True, side_effect=self.fake_release).start()
+
+    def ordered_suspend(self, on):
+        self.events.append(("suspend", on))
+        return self.fake_suspend(on)
+
+    def fake_take(self, hold):
+        self.events.append(("take",))
+        # What the device reads while we hold it: open, owned by this process.
+        self.write(self.consumer, f"state: PREPARED\nowner_pid   : {os.getpid()}\n")
+        hold.pcm = object()
+        return True
+
+    def fake_release(self, hold):
+        if hold.pcm is None:
+            return
+        self.events.append(("release",))
+        self.write(self.consumer, CLOSED)
+        hold.pcm = None
+
+    def run_loop(self, script):
+        # Watcher() reads alsa_name(CONSUMER_PCM); the temp path is not a /proc
+        # path, so give the hold a device name the way the unit's path would.
+        with mock.patch.object(self.mod, "alsa_name", return_value="hw:CARD=RoonLoop,DEV=1,SUBDEV=0"):
+            return super().run_loop(script)
+
+    def test_hold_is_taken_once_the_source_sleeps(self):
+        asleep = self.polls(self.SLEEP_AFTER) + 2
+        w = self.run_loop({asleep + 3: lambda w: None})
+        self.assertEqual(self.events, [("suspend", True), ("take",)])
+        self.assertTrue(w.hold.held)
+
+    def test_hold_waits_for_pulseaudio_to_let_go(self):
+        # PA closes the capture side asynchronously after `suspend 1`: taking it
+        # while PA still has it would fail with EBUSY (or block, without NONBLOCK).
+        asleep = self.polls(self.SLEEP_AFTER) + 1
+
+        def pa_is_slow(on):
+            self.events.append(("suspend", on))
+            self.suspends.append(on)
+            return True  # the capture side stays open for now
+
+        self.mod.suspend.side_effect = pa_is_slow
+        self.run_loop(
+            {
+                asleep + 2: lambda w: self.assertNotIn(("take",), self.events),
+                asleep + 3: lambda w: self.write(self.consumer, CLOSED),
+                asleep + 5: lambda w: None,
+            }
+        )
+        self.assertEqual(self.events, [("suspend", True), ("take",)])
+
+    def test_no_hold_while_the_capture_state_is_unknown(self):
+        # An unreadable status file (card gone between polls) is not "PA let go":
+        # never open a device whose state we have not read.
+        asleep = self.polls(self.SLEEP_AFTER) + 1
+
+        def pa_is_slow(on):
+            self.events.append(("suspend", on))
+            self.suspends.append(on)
+            return True
+
+        self.mod.suspend.side_effect = pa_is_slow
+        self.run_loop(
+            {
+                asleep + 1: lambda w: os.unlink(self.consumer),
+                asleep + 6: lambda w: None,
+            }
+        )
+        self.assertEqual(self.events, [("suspend", True)])
+
+    def test_no_hold_before_pulseaudio_was_ever_seen(self):
+        # First Roon enable: roon_in is not loaded yet (RoonBridge downloading),
+        # so the capture side reads closed from the start. A hold taken then
+        # makes roon-nexusq's load-module fail with EBUSY.
+        self.write(self.consumer, CLOSED)
+        asleep = self.polls(self.SLEEP_AFTER) + 2
+        self.run_loop(
+            {
+                asleep + 3: lambda w: self.assertNotIn(("take",), self.events),
+                # PA loads the source and opens the capture side ...
+                asleep + 4: lambda w: self.write(self.consumer, OPEN),
+                # ... and lets go again: now the hold may be taken
+                asleep + 4 + self.CONFIRM - 2: lambda w: self.write(self.consumer, CLOSED),
+                asleep + 4 + self.CONFIRM + 2: lambda w: None,
+            }
+        )
+        self.assertIn(("take",), self.events)
+
+    def test_hold_is_released_before_the_resume(self):
+        # PA cannot reopen a capture side we hold, so the order is the fix.
+        asleep = self.polls(self.SLEEP_AFTER) + 2
+        w = self.run_loop(
+            {
+                asleep + 3: lambda w: self.write(self.producer, OPEN),
+                asleep + 6: lambda w: None,
+            }
+        )
+        self.assertEqual(self.events, [("suspend", True), ("take",), ("release",), ("suspend", False)])
+        self.assertFalse(w.hold.held)
+        self.assertFalse(w.asleep)
+
+    def test_our_own_hold_is_not_a_resume_behind_our_back(self):
+        # The capture side reads open while we hold it; that must never be taken
+        # for PulseAudio and re-suspended over and over.
+        asleep = self.polls(self.SLEEP_AFTER) + 2
+        self.run_loop({asleep + 3 * self.CONFIRM: lambda w: None})
+        self.assertEqual(self.suspends, [True])
+        self.assertFalse(any("behind our back" in m for m in self.logs), self.logs)
+
+    def test_hold_is_taken_again_after_every_sleep(self):
+        asleep = self.polls(self.SLEEP_AFTER) + 2
+        playing = asleep + 3
+        stopped = playing + 5
+        self.run_loop(
+            {
+                playing: lambda w: self.write(self.producer, OPEN),
+                stopped: lambda w: self.write(self.producer, CLOSED),
+                stopped + self.polls(self.SLEEP_AFTER) + 4: lambda w: None,
+            }
+        )
+        self.assertEqual(
+            self.events,
+            [
+                ("suspend", True),
+                ("take",),
+                ("release",),
+                ("suspend", False),
+                ("suspend", True),
+                ("take",),
+            ],
+        )
+
+    def test_shutdown_releases_before_resuming(self):
+        asleep = self.polls(self.SLEEP_AFTER) + 2
+        w = self.run_loop({asleep + 3: lambda w: None})
+        with self.assertRaises(SystemExit):
+            w.shutdown()
+        self.assertEqual(self.events[-2:], [("release",), ("suspend", False)])
+
+
+class HoldDisabled(ProducerLoop):
+    def test_hold_rate_zero_holds_nothing(self):
+        self.mod.HOLD_RATE = 0
+        with mock.patch.object(self.mod.Hold, "take", autospec=True) as take:
+            asleep = self.polls(self.SLEEP_AFTER) + 2
+            w = self.run_loop({asleep + 3: lambda w: None})
+        self.assertFalse(take.called)
+        self.assertFalse(w.hold.held)
+        self.assertEqual(self.suspends, [True])
+
+
+class HoldDevice(unittest.TestCase):
+    def setUp(self):
+        self.mod = load({"NQ_WATCH_MODE": "producer", "NQ_PRODUCER_PCM": "/proc/asound/RoonLoop/pcm0p/sub0/status"})
+
+    def test_alsa_name_from_status_path(self):
+        self.assertEqual(
+            self.mod.alsa_name("/proc/asound/RoonLoop/pcm1c/sub0/status"), "hw:CARD=RoonLoop,DEV=1,SUBDEV=0"
+        )
+
+    def test_alsa_name_derives_nothing_from_other_paths(self):
+        self.assertEqual(self.mod.alsa_name("/tmp/pcm1c-status"), "")
+        self.assertEqual(self.mod.alsa_name(""), "")
+
+    def test_hold_without_a_device_or_rate_is_disabled(self):
+        self.assertFalse(self.mod.Hold("", 48000, 2).enabled)
+        self.assertFalse(self.mod.Hold("hw:CARD=RoonLoop,DEV=1,SUBDEV=0", 0, 2).enabled)
+        self.assertFalse(self.mod.Hold("", 48000, 2).take())
+
+    def test_missing_libasound_fails_once_without_raising(self):
+        logs = []
+        with mock.patch.object(self.mod, "log", side_effect=logs.append):
+            with mock.patch("ctypes.CDLL", side_effect=OSError("not found")):
+                h = self.mod.Hold("hw:CARD=RoonLoop,DEV=1,SUBDEV=0", 48000, 2)
+                self.assertFalse(h.take())
+                self.assertFalse(h.take())
+        self.assertEqual(len(logs), 1, logs)
+        self.assertFalse(h.held)
+
+    def test_a_failing_hold_backs_off(self):
+        # A failure must not be retried every 0.2 s poll forever.
+        clock = FakeClock(lambda n: None)
+        with mock.patch.object(self.mod, "log"), mock.patch.object(self.mod, "time", clock):
+            with mock.patch("ctypes.CDLL", side_effect=OSError("not found")) as cdll:
+                h = self.mod.Hold("hw:CARD=RoonLoop,DEV=1,SUBDEV=0", 48000, 2)
+                h.take()
+                clock.now += 5
+                h.take()
+                self.assertEqual(cdll.call_count, 1, "retried within the back-off")
+                clock.now += h.RETRY_S
+                h.take()
+                self.assertEqual(cdll.call_count, 2, "never retried after the back-off")
+
+    def test_release_interrupted_by_shutdown_closes_once(self):
+        # A SIGTERM landing while release() is closing runs shutdown(), which
+        # releases again: that inner call must find nothing left to close (a
+        # double snd_pcm_close aborts under musl).
+        h = self.mod.Hold("hw:CARD=RoonLoop,DEV=1,SUBDEV=0", 48000, 2)
+        h._lib = mock.Mock()
+        h._lib.snd_pcm_close.side_effect = lambda pcm: h.release()
+        h.pcm = object()
+        h.release()
+        self.assertEqual(h._lib.snd_pcm_close.call_count, 1)
+        self.assertFalse(h.held)
+
+    def test_producer_mode_holds_by_default(self):
+        # The fix must not depend on the unit file: an OTA replaces the script
+        # while systemd may still run the old unit, without NQ_HOLD_RATE.
+        env = {k: v for k, v in os.environ.items() if k not in ("NQ_HOLD_RATE", "NQ_UAC2_RATE")}
+        with mock.patch.dict(os.environ, env, clear=True):
+            mod = load({"NQ_WATCH_MODE": "producer", "NQ_PRODUCER_PCM": "/proc/asound/RoonLoop/pcm0p/sub0/status"})
+            self.assertEqual(mod.HOLD_RATE, 48000)
+            silence = load({"NQ_WATCH_MODE": "silence"})
+            self.assertEqual(silence.HOLD_RATE, 0, "USB-audio (silence mode) must never hold")
+
+
 class OtherEnd(unittest.TestCase):
     """snd-aloop pairs device 0 with device 1 of the same card."""
 

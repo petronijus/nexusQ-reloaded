@@ -20,6 +20,23 @@ check() { # check <name> <command...>
 	fi
 }
 
+# The script runs on the device's busybox, whose `stat -c` BSD stat (macOS)
+# does not have: it then placed nothing, and two checks below passed only
+# because both sides of a comparison were empty. Give the script, and this
+# test, a stat that takes -c: the host's own, else GNU's gstat (Homebrew
+# coreutils) through a PATH shim. With neither, fail loudly rather than pass
+# hollow.
+if ! stat -c %u / >/dev/null 2>&1; then
+	gstat=$(command -v gstat) || {
+		echo "test_post_install: needs a stat that takes -c (macOS: brew install coreutils)" >&2
+		exit 1
+	}
+	SHIM=$(mktemp -d)
+	trap 'rm -rf "$SHIM"' EXIT
+	ln -s "$gstat" "$SHIM/stat"
+	PATH="$SHIM:$PATH"
+fi
+
 fresh_root() {
 	R=$(mktemp -d)
 	mkdir -p "$R/usr/share/applications"
