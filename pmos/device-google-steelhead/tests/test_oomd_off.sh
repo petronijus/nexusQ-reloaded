@@ -204,6 +204,41 @@ cat /tmp/systemctl.log")
 check "nftables not running: exits 0" "$out" "^rc 0$"
 check "nftables not running: no reload starts it" "$(printf '%s' "$out" | grep -c '^reload nftables' || true)" "^0$"
 
+echo "=== 10. r140: the running Roon idle guard is restarted into the new script ==="
+# The fake systemctl logs who asked: the user's manager answers only its user.
+LIVE='
+mkdir -p /run/systemd/system /run/user/10000/systemd /fakebin
+apk add -q --no-progress setpriv socat >/dev/null 2>&1 || echo "NO SETPRIV"
+adduser -D -u 10000 user
+touch /tmp/systemctl.log; chmod 666 /tmp/systemctl.log
+'
+out=$(run_case "$LIVE
+printf '#!/bin/sh\necho \"\$(id -u) \$XDG_RUNTIME_DIR \$*\" >> /tmp/systemctl.log\n' > /fakebin/systemctl
+chmod +x /fakebin/systemctl
+socat UNIX-LISTEN:/run/user/10000/systemd/private /dev/null & sleep 1
+PATH=/fakebin:\$PATH sh /post; echo \"rc \$?\"
+cat /tmp/systemctl.log")
+check "exits 0" "$out" "^rc 0$"
+check "the guard is try-restarted as the appliance user" "$out" \
+    "^10000 /run/user/10000 --user try-restart nexusq-roon-idle.service$"
+check "after a reload of the user's units" "$(printf '%s\n' "$out" | grep -e '--user' | head -1)" \
+    "^10000 /run/user/10000 --user daemon-reload$"
+out=$(run_case "$LIVE
+printf '#!/bin/sh\nexit 1\n' > /fakebin/systemctl
+chmod +x /fakebin/systemctl
+socat UNIX-LISTEN:/run/user/10000/systemd/private /dev/null & sleep 1
+PATH=/fakebin:\$PATH sh /post 2>&1; echo \"rc \$?\"")
+check "a failing restart does not fail the upgrade" "$out" "^rc 0$"
+check "and says so" "$out" "could not restart the Roon idle guard"
+out=$(run_case "$LIVE
+printf '#!/bin/sh\necho \"\$*\" >> /tmp/systemctl.log\n' > /fakebin/systemctl
+chmod +x /fakebin/systemctl
+PATH=/fakebin:\$PATH sh /post 2>&1; echo \"rc \$?\"
+cat /tmp/systemctl.log")
+check "no user manager running: exits 0" "$out" "^rc 0$"
+check "no user manager running: nothing is asked of it" \
+    "$(printf '%s' "$out" | grep -c -e '--user' || true)" "^0$"
+
 echo
 echo "================ $PASS passed, $FAIL failed ================"
 [ "$FAIL" -eq 0 ]

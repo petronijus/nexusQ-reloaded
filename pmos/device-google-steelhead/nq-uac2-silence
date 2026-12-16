@@ -64,6 +64,7 @@ import socket
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 
 # Two ways to know a source is idle, because the two sources idle differently:
 #
@@ -113,6 +114,8 @@ CONSUMER_PCM = os.environ.get("NQ_CONSUMER_PCM", "") or other_end(PRODUCER_PCM)
 # for a moment after every command we send. Only a disagreement that survives
 # this many consecutive polls (5 x 0.2 s = 1 s) is real and gets acted on.
 CONSUMER_CONFIRM = int(os.environ.get("NQ_CONSUMER_CONFIRM", "5"))
+# Ceiling of the doubling wait between idle resumes that fail outright.
+RESUME_RETRY_MAX_S = 30
 
 # Hold the cable's format while the source sleeps (see the module docstring).
 # On by default in producer mode, at the source's rate (NQ_UAC2_RATE), so the
@@ -313,6 +316,21 @@ def alsa_name(status_path):
     return f"hw:CARD={m.group(1)},DEV={m.group(2)},SUBDEV={m.group(3)}"
 
 
+@contextmanager
+def uninterrupted():
+    """Hold SIGTERM/SIGINT back until the block is done.
+
+    Python runs a handler as soon as a C call returns, so shutdown() could land
+    between snd_pcm_open and the line that stores the handle: it would find
+    nothing to release and resume PulseAudio against a device we still have open
+    (EBUSY, and the source stays suspended). The signal is delivered on leaving."""
+    old = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM, signal.SIGINT})
+    try:
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, old)
+
+
 class Hold:
     """The aloop capture side, opened and configured but never started.
 
@@ -345,16 +363,19 @@ class Hold:
     def held(self):
         return self.pcm is not None
 
-    # A failure is retried, but not every poll: a missing library or a config
-    # error would otherwise cost a dlopen/open five times a second, forever.
+    # A failure is retried, but not every poll. A library that does not load will
+    # not appear by itself, so that waits long. The device refusing us is usually
+    # a lost race (Roon or PulseAudio opened it first: EINVAL, EBUSY) that is over
+    # in a moment, and waiting long would leave the next sleep without a hold.
     RETRY_S = 30
+    RETRY_DEVICE_S = 1
 
-    def _fail(self, msg):
+    def _fail(self, msg, retry_s=RETRY_DEVICE_S):
         # Logged once per failure streak.
         if not self._complained:
-            log(f"cannot hold {self.name}: {msg} (retrying every {self.RETRY_S} s)")
+            log(f"cannot hold {self.name}: {msg} (retrying every {retry_s} s)")
             self._complained = True
-        self._retry_at = time.monotonic() + self.RETRY_S
+        self._retry_at = time.monotonic() + retry_s
         return False
 
     def take(self):
@@ -364,13 +385,17 @@ class Hold:
             return False
         if self._retry_at is not None and time.monotonic() < self._retry_at:
             return False
-        import ctypes  # here, not at the top: silence mode never holds anything
+        with uninterrupted():
+            return self._take()
 
-        if self._lib is None:
-            try:
+    def _take(self):
+        try:
+            import ctypes  # here, not at the top: silence mode never holds anything
+
+            if self._lib is None:
                 self._lib = ctypes.CDLL("libasound.so.2")
-            except OSError as e:
-                return self._fail(f"libasound: {e}")
+        except (ImportError, OSError) as e:
+            return self._fail(f"libasound: {e}", self.RETRY_S)
         pcm = ctypes.c_void_p()
         r = self._lib.snd_pcm_open(
             ctypes.byref(pcm), self.name.encode(), self.SND_PCM_STREAM_CAPTURE, self.SND_PCM_NONBLOCK
@@ -398,9 +423,10 @@ class Hold:
     def release(self):
         # Clear first: a signal handler that releases again in between must
         # find nothing to close (a double snd_pcm_close aborts under musl).
-        pcm, self.pcm = self.pcm, None
-        if pcm is not None:
-            self._lib.snd_pcm_close(pcm)
+        with uninterrupted():
+            pcm, self.pcm = self.pcm, None
+            if pcm is not None:
+                self._lib.snd_pcm_close(pcm)
 
 
 class Watcher:
@@ -563,11 +589,19 @@ class Watcher:
         PulseAudio HAS (from the consumer). Asleep with the capture side open
         means something resumed the source behind our back -- put it back to
         sleep. Awake with the producer playing and the capture side closed means
-        our resume did not take -- say it again. Both only after the disagreement
+        our resume did not take -- say it again. Awake and idle with it closed
+        means the source was already suspended when we started (a guard that was
+        killed asleep) or could not resume at all (Roon had the loop at another
+        rate): resume it, so PulseAudio pins the format again and the next sleep
+        can hold it. Without that nothing was held again until a 48 kHz track
+        happened to play. All only after the disagreement
         has held for CONSUMER_CONFIRM polls, so PulseAudio's own asynchronous
         transitions never trigger a fight."""
         idle_since = None
         disagree = 0  # consecutive polls PA != us
+        resumed_idle = False  # logged the idle resume in this idle spell
+        retry_s = 0  # wait after an idle resume PulseAudio did not answer
+        retry_at = 0.0
         while not self.stop:
             active = self.producer_active()
             held = self.consumer_open()
@@ -606,10 +640,29 @@ class Watcher:
                 else:
                     disagree = 0
             else:
-                disagree = 0
                 now = time.monotonic()
+                if held is False and self.hold.enabled:
+                    disagree += 1
+                    if disagree >= CONSUMER_CONFIRM and now >= retry_at:
+                        disagree = 0
+                        # Repeats until PA has it, e.g. while the source is not
+                        # loaded yet; say it once per idle spell.
+                        if suspend(False):
+                            retry_s = 0
+                            if not resumed_idle:
+                                log("source is suspended while we are awake -> resuming it to pin the format")
+                                resumed_idle = True
+                        else:
+                            # PulseAudio down, or roon_in gone with a crashed one:
+                            # each try is a fork and a log line, so back off.
+                            retry_s = min(max(retry_s * 2, 1), RESUME_RETRY_MAX_S)
+                            retry_at = now + retry_s
+                else:
+                    disagree = 0
+                    retry_s, retry_at = 0, 0.0
                 if idle_since is None:
                     idle_since = now
+                    resumed_idle = False
                 elif now - idle_since >= SLEEP_AFTER:
                     if suspend(True):
                         self.asleep = True

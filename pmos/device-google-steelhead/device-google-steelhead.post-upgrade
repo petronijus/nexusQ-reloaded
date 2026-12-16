@@ -3,6 +3,7 @@
 #   1. (r110) keep systemd-oomd disabled on boxes already in the field;
 #      (r127) move the stock default desktop session to the GPU-capable one;
 #      (r139) widen avahi's allow-interfaces=wlan0 to wlan0,eth0, reload nftables;
+#      (r140) restart the running Roon idle guard, so it takes the new script;
 #   2. restore the access files .pre-upgrade stashed, if the new package did not
 #      ship them. See device-google-steelhead.pre-upgrade for why that pair exists.
 #
@@ -98,6 +99,26 @@ fi
 if [ -d /run/systemd/system ] && systemctl is-active --quiet nftables.service 2>/dev/null; then
 	systemctl reload nftables.service >/dev/null 2>&1 \
 		|| echo "nexusq: could not reload nftables (the new rules load at the next boot)" >&2
+fi
+
+# --- r140: the running Roon idle guard takes the new script now --------------
+# apk replaces /usr/bin/nq-uac2-silence under a guard that keeps running the old
+# code, so a Q with Roon on would stay silent on 44.1 kHz tracks until Roon was
+# toggled or the Q rebooted. nexusq-control's restart of stale players cannot
+# see it: the guard's /proc/<pid>/exe is the Python interpreter, not the script.
+# try-restart: a Q with Roon off has no guard, and gets none. Safe while music
+# plays: an awake guard's stop does not touch PulseAudio. As the appliance user,
+# the only one its service manager answers to. Never fatal.
+_u=10000
+if [ -d /run/systemd/system ] && [ -S "/run/user/$_u/systemd/private" ] \
+	&& command -v setpriv >/dev/null 2>&1; then
+	_user_systemctl() {
+		timeout 30 setpriv --reuid="$_u" --regid="$_u" --init-groups \
+			env XDG_RUNTIME_DIR="/run/user/$_u" systemctl --user "$@" >/dev/null 2>&1
+	}
+	_user_systemctl daemon-reload || true
+	_user_systemctl try-restart nexusq-roon-idle.service \
+		|| echo "nexusq: could not restart the Roon idle guard (turn Roon off and on)" >&2
 fi
 
 STASH=/var/lib/nexusq/access-migration

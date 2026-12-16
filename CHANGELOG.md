@@ -29,27 +29,43 @@ failed once a second.
   default in producer mode at `NQ_UAC2_RATE` (`NQ_HOLD_RATE=0` turns it off;
   USB audio's silence mode never holds), and taken only once PulseAudio has
   been seen holding the capture side, so a first Roon enable that loads
-  `roon_in` late is not refused with EBUSY. A failing hold retries every 30 s.
-- **After the OTA, the running guard keeps the old code** until it restarts:
-  turn Roon off and on in the app, or reboot. Because the hold is the
-  script's default, that restart is enough even while the user manager still
-  has the r139 unit cached.
-- Short windows remain where nothing holds the capture side: up to ~0.4 s
-  after the source is suspended, the 86–173 ms between release and PA's
-  reopen, and a guard restart. A 44.1 kHz open inside one still reproduces
-  the old fault until Roon next closes the device.
+  `roon_in` late is not refused with EBUSY. A refused device is retried after
+  1 s, a missing libasound after 30 s.
+- The guard repairs a lost hold by itself: awake and idle with the source
+  suspended for 1 s, it resumes the source, so PulseAudio pins 48 kHz again
+  and the next sleep holds it. Without this a guard killed while asleep, or
+  restarted while Roon already had the loop at 44.1 kHz, did not hold again
+  until a 48 kHz track happened to play. Tries that PulseAudio does not answer
+  back off from 1 s to 30 s.
+- The upgrade restarts a running guard (`.post-upgrade`), so it takes the new
+  script without a reboot; music playing at the time is not touched. Roon
+  itself keeps running: if it remembered the old format range, a 44.1 kHz
+  track needs Roon turned off and on once (not yet checked on a unit).
+- SIGTERM is held back while the guard opens or closes the device, so a stop
+  can never resume PulseAudio against a device the guard still has open.
+- Short windows remain where nothing holds the capture side: up to ~1.2 s
+  after the source is suspended (PulseAudio closes it within a second), the
+  86–173 ms between release and PA's reopen, and a guard restart. A 44.1 kHz
+  open inside one still plays silent until Roon closes the device; about 1 s
+  after that the format is pinned again.
+- While Roon is idle the guard owns `hw:RoonLoop,1,0`, so loading `roon_in`
+  by hand fails with EBUSY: restart `roon.service` instead.
 - Checked on the unit: with the hold, Roon's side is offered 48000–48000 Hz,
   S16_LE only, and RAAT's probe lists only `48000/16`; the guard resumed
   `roon_in` 86 ms after Roon opened its side.
 - Not an ALSA rate pin inside the Roon sandbox: tried live, the sandbox's
   alsa-lib 1.2.8 then failed RAAT's format probe (`snd_pcm_hw_params_any:
   Operation not permitted`) and RAATServer restarted every ~35 s.
-- Tests: eleven new cases in `tests/test_uac2_silence_producer.py` (hold
+- Found, measured and fixed by Eric Saletel (GitHub #15); the self-repair, the
+  restart on upgrade and the signal handling were added in review.
+- Tests: new cases in `tests/test_uac2_silence_producer.py` (hold
   taken only once PA has been seen and has let go, released before every
   resume and on shutdown, closed once when a signal interrupts the release,
   backed off after a failure, on by default in producer mode only, our own
-  hold never read as a resume behind our back), each seen failing with its
-  part of the fix removed.
+  hold never read as a resume behind our back, the self-repair, the exact
+  libasound calls, a signal during open and close) and in
+  `tests/test_oomd_off.sh` (the restart on upgrade), each seen failing with
+  its part of the fix removed.
 
 ## [2.3.1] — 2026-12-14 — the image release of 2.3.0, with its sound
 

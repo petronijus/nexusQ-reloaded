@@ -77,6 +77,9 @@ and with zero ALSA devices visible RAATServer answers `enumerate_devices` with `
   48 kHz, so RAAT reads the capability and converts itself — plus
   **`module-loopback`** from `roon_in` to the **default sink**, so Roon follows the
   app's output switch like every other input.
+  Since device r140 the idle guard (`nexusq-roon-idle`) holds that capture side
+  itself while `roon_in` is suspended, so loading `roon_in` by hand on an idle
+  Q fails with EBUSY: restart `roon.service` instead.
 - **`--unshare-uts --hostname`** from the onboarding name (`/etc/nexusq/
   device.json`, sanitized to hostname-safe) — the Core lists **"Nexus-Q"**, not the
   OS hostname "steelhead".

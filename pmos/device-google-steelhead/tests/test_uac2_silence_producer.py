@@ -12,6 +12,7 @@ dir, so a whole day of polling runs in milliseconds and nothing real is touched.
 import importlib.machinery
 import importlib.util
 import os
+import signal
 import tempfile
 import unittest
 from unittest import mock
@@ -297,6 +298,8 @@ class HoldWhileAsleep(ProducerLoop):
         # so the capture side reads closed from the start. A hold taken then
         # makes roon-nexusq's load-module fail with EBUSY.
         self.write(self.consumer, CLOSED)
+        # There is no roon_in to resume yet, so a resume opens nothing.
+        self.mod.suspend.side_effect = lambda on: self.events.append(("suspend", on)) or True
         asleep = self.polls(self.SLEEP_AFTER) + 2
         self.run_loop(
             {
@@ -309,6 +312,9 @@ class HoldWhileAsleep(ProducerLoop):
             }
         )
         self.assertIn(("take",), self.events)
+        # Asked again every second meanwhile, but said once.
+        self.assertGreater(self.events.count(("suspend", False)), 1)
+        self.assertEqual(sum("pin the format" in m for m in self.logs), 1, self.logs)
 
     def test_hold_is_released_before_the_resume(self):
         # PA cannot reopen a capture side we hold, so the order is the fix.
@@ -361,6 +367,80 @@ class HoldWhileAsleep(ProducerLoop):
             w.shutdown()
         self.assertEqual(self.events[-2:], [("release",), ("suspend", False)])
 
+    def test_guard_started_with_the_source_already_suspended_still_holds(self):
+        # The guard was killed while asleep and systemd started a new one:
+        # PulseAudio still has roon_in suspended, so nothing opens the capture
+        # side by itself and the hold was never taken again.
+        self.write(self.consumer, CLOSED)
+        asleep = self.polls(self.SLEEP_AFTER) + 2
+        w = self.run_loop({asleep + 3: lambda w: None})
+        self.assertEqual(self.events, [("suspend", False), ("suspend", True), ("take",)])
+        self.assertTrue(w.hold.held)
+        self.assertEqual(sum("pin the format" in m for m in self.logs), 1, self.logs)
+
+    def test_source_is_resumed_soon_after_a_wedged_producer_closes(self):
+        # Roon had the loop at 44.1 kHz, so PulseAudio could not resume. Once
+        # Roon closes, the next open may come within seconds: the format has to
+        # be pinned before that, not after the 10 s of idleness.
+        self.write(self.consumer, CLOSED)
+        self.write(self.producer, OPEN)
+        closes = 20
+
+        def refuse(on):
+            self.events.append(("suspend", on))
+            return True
+
+        def roon_closes(w):
+            self.write(self.producer, CLOSED)
+            self.mod.suspend.side_effect = self.ordered_suspend
+
+        self.mod.suspend.side_effect = refuse
+        self.run_loop({closes: roon_closes, closes + self.CONFIRM + 1: lambda w: None})
+        with open(self.consumer) as f:
+            self.assertEqual(f.read(), OPEN, "a track started now would be silent again")
+
+    def test_a_failing_idle_resume_backs_off(self):
+        # PulseAudio crashed and took roon_in with it: every try forks a pactl
+        # and logs, so it must not go on once a second until Roon is toggled.
+        self.write(self.consumer, CLOSED)
+        resumes = []
+
+        def pa_is_gone(on):
+            if not on:
+                resumes.append(on)
+            return False
+
+        self.mod.suspend.side_effect = pa_is_gone
+        self.run_loop({self.polls(120): lambda w: None})
+        self.assertGreaterEqual(len(resumes), 5, "gave up instead of backing off")
+        self.assertLessEqual(len(resumes), 9, "kept hammering a PulseAudio that is not there")
+
+    def test_a_brief_closed_reading_is_not_a_suspended_source(self):
+        # Blips shorter than CONFIRM must not add up to a resume.
+        script = {}
+        for n in range(5, 40, 5):
+            script[n] = lambda w: self.write(self.consumer, CLOSED)
+            script[n + 2] = lambda w: self.write(self.consumer, OPEN)
+        self.run_loop(script)
+        self.assertEqual(self.suspends, [])
+
+    def test_each_idle_spell_says_its_resume_once(self):
+        self.write(self.consumer, CLOSED)
+
+        def play(w):
+            self.write(self.producer, OPEN)
+
+        def stop_with_the_source_closed(w):
+            self.write(self.producer, CLOSED)
+            self.write(self.consumer, CLOSED)
+
+        self.run_loop({10: play, 20: stop_with_the_source_closed, 30: lambda w: None})
+        self.assertEqual(sum("pin the format" in m for m in self.logs), 2, self.logs)
+
+    def test_hold_gets_the_format_of_the_source(self):
+        w = self.run_loop({1: lambda w: None})
+        self.assertEqual((w.hold.rate, w.hold.channels), (48000, 2))
+
 
 class HoldDisabled(ProducerLoop):
     def test_hold_rate_zero_holds_nothing(self):
@@ -371,6 +451,14 @@ class HoldDisabled(ProducerLoop):
         self.assertFalse(take.called)
         self.assertFalse(w.hold.held)
         self.assertEqual(self.suspends, [True])
+
+    def test_without_a_hold_a_suspended_idle_source_is_left_alone(self):
+        # The idle resume exists to get the hold back; with the hold switched
+        # off it would only wake the amplifier for nothing.
+        self.mod.HOLD_RATE = 0
+        self.write(self.consumer, CLOSED)
+        self.run_loop({self.polls(self.SLEEP_AFTER) - 2: lambda w: None})
+        self.assertEqual(self.suspends, [])
 
 
 class HoldDevice(unittest.TestCase):
@@ -401,6 +489,11 @@ class HoldDevice(unittest.TestCase):
         self.assertEqual(len(logs), 1, logs)
         self.assertFalse(h.held)
 
+    def test_missing_ctypes_fails_without_raising(self):
+        with mock.patch.object(self.mod, "log"), mock.patch.dict("sys.modules", {"ctypes": None}):
+            h = self.mod.Hold("hw:CARD=RoonLoop,DEV=1,SUBDEV=0", 48000, 2)
+            self.assertFalse(h.take())
+
     def test_a_failing_hold_backs_off(self):
         # A failure must not be retried every 0.2 s poll forever.
         clock = FakeClock(lambda n: None)
@@ -414,6 +507,103 @@ class HoldDevice(unittest.TestCase):
                 clock.now += h.RETRY_S
                 h.take()
                 self.assertEqual(cdll.call_count, 2, "never retried after the back-off")
+
+    # -- the real ALSA calls, against a libasound that records them ----------
+    NAME = "hw:CARD=RoonLoop,DEV=1,SUBDEV=0"
+
+    def fake_alsa(self, open_rc=0, params_rc=0):
+        lib = mock.Mock()
+
+        def snd_pcm_open(pcm_ref, name, stream, mode):
+            if open_rc == 0:
+                pcm_ref._obj.value = 0x1234
+            return open_rc
+
+        lib.snd_pcm_open.side_effect = snd_pcm_open
+        lib.snd_pcm_set_params.return_value = params_rc
+        patcher = mock.patch("ctypes.CDLL", return_value=lib)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        log = mock.patch.object(self.mod, "log")
+        log.start()
+        self.addCleanup(log.stop)
+        return lib
+
+    def test_take_opens_and_configures_exactly_the_sources_format(self):
+        # Numbers from alsa/pcm.h: SND_PCM_STREAM_CAPTURE 1, SND_PCM_NONBLOCK 1,
+        # SND_PCM_FORMAT_S16_LE 2, SND_PCM_ACCESS_RW_INTERLEAVED 3.
+        lib = self.fake_alsa()
+        h = self.mod.Hold(self.NAME, 48000, 2)
+        self.assertTrue(h.take())
+        self.assertTrue(h.held)
+        self.assertEqual(lib.snd_pcm_open.call_args.args[1:], (self.NAME.encode(), 1, 1))
+        pcm, fmt, access, channels, rate, soft_resample, latency = lib.snd_pcm_set_params.call_args.args
+        self.assertEqual(pcm.value, 0x1234)
+        self.assertEqual((fmt, access, channels, rate, soft_resample), (2, 3, 2, 48000, 0))
+        self.assertGreater(latency, 0)
+        lib.snd_pcm_start.assert_not_called()
+        h.release()
+        self.assertEqual(lib.snd_pcm_close.call_args.args[0].value, 0x1234)
+        self.assertFalse(h.held)
+
+    def test_a_refused_format_closes_the_device(self):
+        lib = self.fake_alsa(params_rc=-22)
+        h = self.mod.Hold(self.NAME, 48000, 2)
+        self.assertFalse(h.take())
+        self.assertFalse(h.held)
+        self.assertEqual(lib.snd_pcm_close.call_count, 1)
+
+    def test_a_busy_device_is_retried_soon(self):
+        # A lost race is over in a moment; only a missing library waits RETRY_S.
+        clock = FakeClock(lambda n: None)
+        lib = self.fake_alsa(open_rc=-16)
+        with mock.patch.object(self.mod, "time", clock):
+            h = self.mod.Hold(self.NAME, 48000, 2)
+            h.take()
+            clock.now += 0.2
+            h.take()
+            self.assertEqual(lib.snd_pcm_open.call_count, 1, "retried on the next poll")
+            clock.now += 1
+            h.take()
+            self.assertEqual(lib.snd_pcm_open.call_count, 2, "a lost race cost a long back-off")
+
+    def signal_during(self, call):
+        """Deliver SIGTERM to ourselves inside `call` and return what the
+        handler saw of the hold."""
+        seen = []
+        old = signal.signal(signal.SIGTERM, lambda *_: seen.append(self.h.held))
+        self.addCleanup(signal.signal, signal.SIGTERM, old)
+        call()
+        return seen
+
+    def test_sigterm_while_taking_sees_the_handle(self):
+        # shutdown() releases what it can see. A device opened but not yet
+        # stored would stay open while PulseAudio is told to resume.
+        lib = self.fake_alsa()
+        self.h = self.mod.Hold(self.NAME, 48000, 2)
+
+        def set_params(*_):
+            os.kill(os.getpid(), signal.SIGTERM)
+            return 0
+
+        lib.snd_pcm_set_params.side_effect = set_params
+        self.assertEqual(self.signal_during(self.h.take), [True])
+
+    def test_sigterm_while_releasing_waits_for_the_close(self):
+        lib = self.fake_alsa()
+        self.h = self.mod.Hold(self.NAME, 48000, 2)
+        self.h.take()
+        order = []
+
+        def close(_):
+            os.kill(os.getpid(), signal.SIGTERM)
+            order.append("closed")
+
+        lib.snd_pcm_close.side_effect = close
+        old = signal.signal(signal.SIGTERM, lambda *_: order.append("handler"))
+        self.addCleanup(signal.signal, signal.SIGTERM, old)
+        self.h.release()
+        self.assertEqual(order, ["closed", "handler"])
 
     def test_release_interrupted_by_shutdown_closes_once(self):
         # A SIGTERM landing while release() is closing runs shutdown(), which
