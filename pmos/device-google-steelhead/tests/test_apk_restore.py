@@ -330,6 +330,7 @@ class RestoreTest(unittest.TestCase):
         self.assertEqual(rc, self.mod.EXIT_MISSING)
         self.assertFalse(os.path.lexists(r.path("usr/bin/udevadm")))
 
+    @unittest.skipUnless(hasattr(os, "setxattr"), "needs os.setxattr (Linux)")
     def test_binary_xattrs_come_back_byte_for_byte(self):
         files = self.udevd_after_the_bad_upgrade()
         self.r.cached("systemd-udevd", "263_rc1-r0", files)
@@ -346,6 +347,7 @@ class RestoreTest(unittest.TestCase):
             t.close()
         self.assertEqual(os.getxattr(dest, "user.nqtest"), cap)
 
+    @unittest.skipUnless(hasattr(os, "setxattr"), "needs os.setxattr (Linux)")
     def test_a_failed_write_leaves_no_temporary_file(self):
         files = self.udevd_after_the_bad_upgrade()
         self.r.cached("systemd-udevd", "263_rc1-r0", files)

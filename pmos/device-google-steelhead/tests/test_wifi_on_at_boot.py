@@ -17,6 +17,21 @@ import subprocess
 import tempfile
 import unittest
 
+
+def _gnu_sed():
+    """A sed that takes the device's command line. The unit runs busybox sed,
+    whose `-i` takes no suffix argument like GNU's; BSD sed (macOS) reads the
+    next word as the suffix and fails. Prefer gsed (Homebrew), else a sed that
+    answers --version (GNU or busybox), else none."""
+    for name in ("gsed", "sed"):
+        path = shutil.which(name)
+        if path and subprocess.run([path, "--version"], capture_output=True).returncode == 0:
+            return path
+    return None
+
+
+GNU_SED = _gnu_sed()
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 APORT = os.path.dirname(HERE)
 DROPIN = os.path.join(APORT, "10-nexusq-wifi-on-at-boot.conf")
@@ -39,7 +54,7 @@ class TestWifiOnAtBoot(unittest.TestCase):
     def test_missing_state_file_is_not_fatal(self):
         self.assertTrue(exec_start_pre().startswith("-"))
 
-    @unittest.skipUnless(shutil.which("sed"), "needs sed")
+    @unittest.skipUnless(GNU_SED, "needs a GNU-compatible sed (macOS: brew install gnu-sed)")
     def test_the_switch_is_reset_and_nothing_else(self):
         argv = shlex.split(exec_start_pre().lstrip("-").replace("$$", "$"))
         self.assertEqual(argv[0], "/bin/sed")
@@ -47,7 +62,7 @@ class TestWifiOnAtBoot(unittest.TestCase):
             state = os.path.join(d, "NetworkManager.state")
             with open(state, "w") as f:
                 f.write("[main]\nNetworkingEnabled=true\nWirelessEnabled=false\nWWANEnabled=false\n")
-            subprocess.run(["sed", *argv[1:-1], state], check=True)
+            subprocess.run([GNU_SED, *argv[1:-1], state], check=True)
             with open(state) as f:
                 self.assertEqual(f.read(), "[main]\nNetworkingEnabled=true\nWirelessEnabled=true\nWWANEnabled=false\n")
 
