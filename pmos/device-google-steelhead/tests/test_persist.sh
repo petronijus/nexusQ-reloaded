@@ -84,6 +84,10 @@ unit_state() {  # the per-unit state a used unit carries
     mkdir -p /fake/opt/glibc-rt/home/roon/.RoonBridge/Database/Registry /fake/opt/glibc-rt/home/roon/.RoonBridge/Settings
     echo "unique_id=nq-test-roon-id" > /fake/opt/glibc-rt/home/roon/.RoonBridge/Database/Registry/registry.db
     chown -R 10000:10000 /fake/opt/glibc-rt/home/roon/.RoonBridge
+    # the Sendspin player's identity: what Music Assistant knows this unit by (r141)
+    mkdir -p /fake/home/user/.local/state/sendspin-cli
+    echo "nq-test-sendspin-id" > /fake/home/user/.local/state/sendspin-cli/identity
+    chown -R 10000:10000 /fake/home/user/.local
     # the crash archive: a panic this unit had (r114)
     echo "Kernel panic - not syncing: test" > /fake/var/lib/systemd/pstore/dmesg-ramoops-0
     ssh-keygen -A -f /fake >/dev/null 2>&1        # -> /fake/etc/ssh/ssh_host_*
@@ -94,18 +98,21 @@ has_state() {  # what "the unit is itself again" means, as seen at the rootfs pa
     && grep -q hunter2 /fake/etc/NetworkManager/system-connections/wifi.nmconnection 2>/dev/null \
     && [ -f /fake/var/lib/bluetooth/F8:8F:CA:20:49:E5/AA:BB:CC:DD:EE:FF/info ] \
     && grep -q nq-test-roon-id /fake/opt/glibc-rt/home/roon/.RoonBridge/Database/Registry/registry.db 2>/dev/null \
+    && grep -q nq-test-sendspin-id /fake/home/user/.local/state/sendspin-cli/identity 2>/dev/null \
     && grep -q "Kernel panic" /fake/var/lib/systemd/pstore/dmesg-ramoops-0 2>/dev/null
 }
-bind_all() {   # what the five .mount units do
+bind_all() {   # what the six .mount units do
     mount --bind /persist/user-systemd /fake/home/user/.config/systemd \
     && mount --bind /persist/nm-connections /fake/etc/NetworkManager/system-connections \
     && mount --bind /persist/bluetooth /fake/var/lib/bluetooth \
     && mount --bind /persist/roon /fake/opt/glibc-rt/home/roon/.RoonBridge \
+    && mount --bind /persist/sendspin /fake/home/user/.local/state/sendspin-cli \
     && mount --bind /persist/pstore /fake/var/lib/systemd/pstore
 }
 unbind_all() {
     umount /fake/home/user/.config/systemd /fake/etc/NetworkManager/system-connections /fake/var/lib/bluetooth \
-           /fake/opt/glibc-rt/home/roon/.RoonBridge /fake/var/lib/systemd/pstore 2>/dev/null
+           /fake/opt/glibc-rt/home/roon/.RoonBridge /fake/home/user/.local/state/sendspin-cli \
+           /fake/var/lib/systemd/pstore 2>/dev/null
     umount /persist 2>/dev/null
 }
 
@@ -155,13 +162,47 @@ check "no reformat on the flash path" "[ \"\$(blkid -s UUID -o value $IMG)\" = $
 check "hostname put back from the store" "[ \"\$(cat /fake/etc/hostname)\" = steelhead ] && said 'hostname applied'"
 check "ssh keys NOT regenerated: same ed25519 fingerprint" "[ \"\$(ssh-keygen -lf /persist/ssh/ssh_host_ed25519_key.pub | awk '{print \$2}')\" = $fp_before ]"
 check "mountpoints created on the fresh rootfs, user-owned" "[ -d /fake/home/user/.config/systemd ] && [ \"\$(stat -c %u /fake/home/user/.config/systemd)\" = 10000 ]"
+check "Sendspin mountpoint and the missing directories above it belong to the user" "[ \"\$(stat -c %u /fake/home/user/.local /fake/home/user/.local/state /fake/home/user/.local/state/sendspin-cli | sort -u)\" = 10000 ]"
 check "Roon mountpoint created on the fresh rootfs (RoonBridge has not run yet), user-owned" "[ -d /fake/opt/glibc-rt/home/roon/.RoonBridge ] && [ \"\$(stat -c %u /fake/opt/glibc-rt/home/roon/.RoonBridge)\" = 10000 ]"
 bind_all; rc=$?
 check "bind mounts succeed (rc=$rc)" "[ $rc -eq 0 ]"
 check "USB Audio toggle, WiFi profile, BT bond and Roon identity are back at the rootfs paths" "has_state"
 run nq-persist status
-check "status reports the five bind mounts as MOUNTED" "[ \"\$(grep -c MOUNTED $OUT)\" = 5 ]"
+check "status reports the six bind mounts as MOUNTED" "[ \"\$(grep -c MOUNTED $OUT)\" = 6 ]"
 unbind_all
+
+echo "=== 3a. one entry that cannot be seeded never takes the others down ==="
+for bad in file dangling; do
+    fresh_rootfs steelhead-fresh
+    mount -o loop "$IMG" /persist
+    mv /persist/sendspin /persist/sendspin.kept
+    mkdir -p /fake/home/user/.local
+    if [ $bad = file ]; then : > /fake/home/user/.local/state; else ln -s /nowhere /fake/home/user/.local/state; fi
+    rm -f /fake/run/nexusq/sshd-hostkeys.conf
+    run nq-persist apply
+    check "$bad at ~/.local/state: apply still succeeds and warns (rc=$rc)" "[ $rc -eq 0 ] && said 'sendspin is not persistent on this boot'"
+    check "$bad: hostname, sshd key list and the Roon entry after it are applied" "[ \"\$(cat /fake/etc/hostname)\" = steelhead ] && [ -s /fake/run/nexusq/sshd-hostkeys.conf ] && [ -d /fake/opt/glibc-rt/home/roon/.RoonBridge ] && [ -d /fake/var/lib/systemd/pstore ]"
+    rm -rf /persist/sendspin; mv /persist/sendspin.kept /persist/sendspin
+    umount /persist
+done
+
+echo "=== 3a2. seeding does not copy through a symlink, and leaves no partial store ==="
+fresh_rootfs steelhead-fresh
+mount -o loop "$IMG" /persist
+mv /persist/sendspin /persist/sendspin.kept
+mkdir -p /fake/home/user/.local/state /fake/elsewhere /persist/.seeding-sendspin
+echo private > /fake/elsewhere/secret; echo half > /persist/.seeding-sendspin/leftover
+ln -s /fake/elsewhere /fake/home/user/.local/state/sendspin-cli
+run nq-persist apply
+check "a symlinked state directory is not copied into the store (rc=$rc)" "[ $rc -eq 0 ] && [ ! -e /persist/sendspin ] && said 'goes through a symlink'"
+rm /fake/home/user/.local/state/sendspin-cli
+run nq-persist apply
+check "a seed cut short by a power loss is redone, not adopted" "[ -d /persist/sendspin ] && [ ! -e /persist/sendspin/leftover ] && [ ! -e /persist/.seeding-sendspin ]"
+chown 0:0 /persist/sendspin
+run nq-persist apply
+check "a root-owned store directory is given back to its owner" "[ \"\$(stat -c %u:%g:%a /persist/sendspin)\" = 10000:10000:700 ]"
+rm -rf /persist/sendspin /fake/elsewhere; mv /persist/sendspin.kept /persist/sendspin
+umount /persist
 
 echo "=== 3b. seen failing: the same flash WITHOUT the store loses the state ==="
 fresh_rootfs steelhead-fresh

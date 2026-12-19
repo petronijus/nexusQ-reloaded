@@ -1,0 +1,25 @@
+# Nexus Q persist store: the Sendspin player's identity and pairings (r141).
+# Bind-mounted from the store like RoonBridge's (nexusq-persist-roon.mount):
+# without it every flash made the Q a new player in Music Assistant. Skipped
+# (ConditionPathIsMountPoint) when the store did not mount.
+# Installed as home-user-.local-state-sendspin\x2dcli.mount (systemd-escape -p).
+[Unit]
+Description=Nexus Q persist: Sendspin player identity
+DefaultDependencies=no
+Requires=nexusq-persist-apply.service
+After=nexusq-persist-apply.service
+Before=local-fs.target umount.target
+Conflicts=umount.target
+ConditionPathIsMountPoint=/var/lib/nexusq/persist
+# Not seeded (nq-persist warned): systemd would create an empty one and hide the
+# rootfs copy behind it.
+ConditionPathIsDirectory=/var/lib/nexusq/persist/sendspin
+
+[Mount]
+What=/var/lib/nexusq/persist/sendspin
+Where=/home/user/.local/state/sendspin-cli
+Type=none
+Options=bind
+
+[Install]
+WantedBy=local-fs.target

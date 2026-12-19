@@ -11,6 +11,9 @@ After=nexusq-persist-apply.service
 Before=local-fs.target umount.target
 Conflicts=umount.target
 ConditionPathIsMountPoint=/var/lib/nexusq/persist
+# Not seeded (nq-persist warned): systemd would create an empty one and hide the
+# rootfs copy behind it.
+ConditionPathIsDirectory=/var/lib/nexusq/persist/nm-connections
 
 [Mount]
 What=/var/lib/nexusq/persist/nm-connections
