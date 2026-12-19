@@ -27,6 +27,25 @@ the idle wakeups. The player's identity is in the persist store, so
 a reflash keeps it the same player. Contributed by Jarrett V (GitHub #14); the
 Ethernet rule, the persist store and the off default were added in review. Note: `docs/2026-12-12-sendspin-player.md`.
 
+### Fixed — AirPlay pops and a crash on a bad stream (device **r141**, `shairport-sync` **5.5.2-r103**)
+
+- AirPlay ran dry ~20 times a minute with shairport's default 0.2 s buffer while
+  the CPU sat at 350 MHz. The buffer is now 1.0 s: no underrun once a stream has
+  settled. A few can still occur in its first seconds, with any buffer
+  (GitHub #11).
+- A malformed AirPlay stream crashed the player: the ALAC decoder trusted two
+  lengths from the stream and wrote past its buffers. Both are now bounded
+  (patch 0003), and an ANNOUNCE with an unusable format falls back to the
+  standard one.
+- The persist store handles each entry on its own. Before, one that could not be
+  seeded (a file where a directory belongs, a full store) stopped all of them,
+  which after a flash meant no Wi-Fi profile, hostname or ssh keys. Seeding is now
+  atomic and does not follow symlinks.
+- Corrected: `LimitRTPRIO=50` never gave Roon realtime priority, as our notes
+  claimed; RAATServer asks for 95. The limit stays, because the measurement shows
+  no gain from raising it (GitHub #16).
+- Note: `docs/2026-12-17-airplay-and-roon-underruns.md`.
+
 ### Fixed — Roon shows a track playing and the Q is silent (device **r140**)
 
 Every 44.1 kHz track (most CD rips, Tidal and Qobuz) was silent through Roon,

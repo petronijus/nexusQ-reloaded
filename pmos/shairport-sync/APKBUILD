@@ -1,7 +1,7 @@
 # Maintainer: Petr Parkan Janda <petronijus@bastla.com>
 # Based on Alpine's community/shairport-sync (Carlo Landmeter, Patrycja Rosa).
 #
-# shairport-sync, rebuilt with two patches — a straight override of Alpine's package.
+# shairport-sync, rebuilt with three patches — a straight override of Alpine's package.
 #
 # WHY (measured 2026-09-26 on the cottage Q, nq-captures/sumperak-soak-20260926/):
 # with the deep C-states on, the idle Q leaves idle ~720 times a second, and the
@@ -26,6 +26,9 @@
 # now blocks on a semaphore (sem_post is safe in the SIGTERM handler that
 # requests the exit) and main() in pause().
 #
+# 0003 (r103): the ALAC decoder wrote past its buffers on a malformed stream, so
+# anyone on the LAN could crash the player (found 2026-12-17; see the patch).
+#
 # Upstream's 5.5.2 tarball still says AC_INIT(..., [5.5.1]), so `shairport-sync
 # -V` would report 5.5.1 -- read by a diag as "Alpine's build won". prepare()
 # sets it to $pkgver.
@@ -47,7 +50,7 @@ pkgname=shairport-sync
 # 5.5.1-r0 had already outranked 5.1-r100 on the Prague Q's `apk version`.
 pkgver=5.5.2
 # Alpine ships -r0. Kept far above it on purpose; see the warning above.
-pkgrel=102
+pkgrel=103
 pkgdesc="AirTunes emulator (Nexus Q build: no idle polling of the DAC keep-busy flag)"
 url="https://github.com/mikebrady/shairport-sync"
 arch="all"
@@ -71,6 +74,7 @@ subpackages="$pkgname-doc"
 source="$pkgname-$pkgver.tar.gz::https://github.com/mikebrady/shairport-sync/archive/$pkgver.tar.gz
 	0001-alsa-block-on-keep_dac_busy-instead-of-polling.patch
 	0002-exit-main-block-instead-of-polling.patch
+	0003-alac-bound-the-lengths-a-stream-supplies.patch
 	"
 options="!check"
 
@@ -140,4 +144,5 @@ sha512sums="
 b120331f797583351ff980d5a68860b1b3835af1ef7931c63825ed8094306680e37cf5bf12f61e897ad063b1f79eb207169e53c45bd9443a89169f5fb3f7005d  shairport-sync-5.5.2.tar.gz
 SKIP  0001-alsa-block-on-keep_dac_busy-instead-of-polling.patch
 SKIP  0002-exit-main-block-instead-of-polling.patch
+SKIP  0003-alac-bound-the-lengths-a-stream-supplies.patch
 "

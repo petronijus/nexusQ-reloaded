@@ -1,0 +1,223 @@
+alac, rtsp: never trust the lengths a stream supplies
+
+All of these come from the sender and were used unchecked:
+
+- the run of zeros in entropy_rice_decode (16 bits): a damaged frame made it
+  clear up to 256 KB past a 1.4 KB buffer;
+- the explicit sample count of a frame (32 bits): larger than the work buffers,
+  and large enough to overflow the only size check there was;
+- the predictor's coefficient count, larger than a short frame;
+- reads past either end of the packet (a short packet, or a sample size or rice
+  parameter that goes negative): the decoder never knew the packet's length;
+- the ANNOUNCE's fmtp line, which sizes the buffers: 0x40000000 frames wrapped
+  the allocation to 0. AirPlay 1 always sends 352 frames of 16-bit stereo.
+
+AirPlay 1 takes RTSP from anyone on the LAN, so one bad stream crashed the
+player (SIGSEGV, seen on the Prague Q 2026-12-17 with a sender that put raw PCM
+where ALAC was expected). Fuzzed with AddressSanitizer over random frames and
+formats, 1,000,000 frames: the unpatched decoder overflows at once, the patched one does not, and it
+decodes valid audio to the same samples.
+
+--- a/alac.c
++++ b/alac.c
+@@ -135,12 +135,18 @@
+ 
+ /* stream reading */
+ 
++// A byte of the packet, or 0 outside it: a malformed frame asks for more than it has.
++static inline unsigned int input_byte(alac_file *alac, int offset) {
++  unsigned char *p = alac->input_buffer + offset;
++  return ((p >= alac->input_start) && (p < alac->input_end)) ? *p : 0;
++}
++
+ /* supports reading 1 to 16 bits, in big endian format */
+ static uint32_t readbits_16(alac_file *alac, int bits) {
+   uint32_t result;
+   int new_accumulator;
+ 
+-  result = (alac->input_buffer[0] << 16) | (alac->input_buffer[1] << 8) | (alac->input_buffer[2]);
++  result = (input_byte(alac, 0) << 16) | (input_byte(alac, 1) << 8) | input_byte(alac, 2);
+ 
+   /* shift left by the number of bits we've already read,
+    * so that the top 'n' bits of the 24 bits we read will
+@@ -183,7 +189,7 @@
+   int result;
+   int new_accumulator;
+ 
+-  result = alac->input_buffer[0];
++  result = input_byte(alac, 0);
+ 
+   result = result << alac->input_buffer_bitaccumulator;
+ 
+@@ -379,12 +385,20 @@
+       signModifier = 1;
+ 
+       k = count_leading_zeros(history) + ((history + 16) / 64) - 24;
++      // A history driven negative by the stream gives a k far outside 0..8.
++      if (k < 0)
++        k = 0;
++      else if (k > 16)
++        k = 16;
+ 
+       // note: blockSize is always 16bit
+       blockSize = entropy_decode_value(alac, 16, k, rice_kmodifier_mask);
+ 
+       // got blockSize 0s
+       if (blockSize > 0) {
++        // blockSize comes from the stream: never write past the frame.
++        if (blockSize > outputSize - outputCount - 1)
++          blockSize = outputSize - outputCount - 1;
+         memset(&outputBuffer[outputCount + 1], 0, blockSize * sizeof(*outputBuffer));
+         outputCount += blockSize;
+       }
+@@ -407,6 +421,9 @@
+                                            int predictor_quantitization) {
+   int i;
+ 
++  if (output_size <= 0)
++    return;
++
+   /* first sample always copies */
+   *buffer_out = *error_buffer;
+ 
+@@ -434,6 +451,11 @@
+     return;
+   }
+ 
++  // The coefficient count comes from the stream: the warm-up below touches that
++  // many samples plus one.
++  if (predictor_coef_num >= output_size)
++    return;
++
+   /* read warm-up samples */
+   if (predictor_coef_num > 0) {
+     int li;
+@@ -641,13 +663,16 @@
+   }
+ }
+ 
+-void alac_decode_frame(alac_file *alac, unsigned char *inbuffer, void *outbuffer, int *outputsize) {
++void alac_decode_frame(alac_file *alac, unsigned char *inbuffer, int inputsize, void *outbuffer,
++                       int *outputsize) {
+   int outbuffer_allocation_size = *outputsize; // initial value
+   int channels;
+   int32_t outputsamples = alac->setinfo_max_samples_per_frame;
+ 
+   /* setup the stream */
+   alac->input_buffer = inbuffer;
++  alac->input_start = inbuffer;
++  alac->input_end = inbuffer + (inputsize > 0 ? inputsize : 0);
+   alac->input_buffer_bitaccumulator = 0;
+ 
+   channels = readbits(alac, 3);
+@@ -687,6 +712,14 @@
+       /* now read the number of samples,
+        * as a 32bit integer */
+       outputsamples = readbits(alac, 32);
++      // A count from the stream: the work buffers hold max_samples_per_frame, and
++      // a larger one also overflows the size check below.
++      if ((outputsamples < 0) ||
++          ((uint32_t)outputsamples > alac->setinfo_max_samples_per_frame)) {
++        fprintf(stderr, "Invalid number of samples in an ALAC frame.\n");
++        *outputsize = 0;
++        return;
++      }
+       *outputsize = outputsamples * alac->bytespersample;
+       if (*outputsize > outbuffer_allocation_size) {
+         fprintf(stderr, "FIXME: Not enough space if the output buffer for audio frame - E2.\n");
+@@ -696,6 +729,10 @@
+     }
+ 
+     readsamplesize = alac->setinfo_sample_size - (uncompressed_bytes * 8);
++    if (readsamplesize < 1) { // would read the packet backwards
++      *outputsize = 0;
++      return;
++    }
+ 
+     if (!isnotcompressed) { /* so it is compressed */
+       int16_t predictor_coef_table[32];
+@@ -842,6 +879,14 @@
+       /* now read the number of samples,
+        * as a 32bit integer */
+       outputsamples = readbits(alac, 32);
++      // A count from the stream: the work buffers hold max_samples_per_frame, and
++      // a larger one also overflows the size check below.
++      if ((outputsamples < 0) ||
++          ((uint32_t)outputsamples > alac->setinfo_max_samples_per_frame)) {
++        fprintf(stderr, "Invalid number of samples in an ALAC frame.\n");
++        *outputsize = 0;
++        return;
++      }
+       *outputsize = outputsamples * alac->bytespersample;
+       if (*outputsize > outbuffer_allocation_size) {
+         fprintf(stderr, "FIXME: Not enough space if the output buffer for audio frame - E3.\n");
+@@ -851,6 +896,10 @@
+     }
+ 
+     readsamplesize = alac->setinfo_sample_size - (uncompressed_bytes * 8) + 1;
++    if (readsamplesize < 1) { // would read the packet backwards
++      *outputsize = 0;
++      return;
++    }
+ 
+     if (!isnotcompressed) { /* compressed */
+       int16_t predictor_coef_table_a[32];
+--- a/alac.h
++++ b/alac.h
+@@ -35,13 +35,16 @@
+ typedef struct alac_file alac_file;
+ 
+ alac_file *alac_create(int samplesize, int numchannels);
+-void alac_decode_frame(alac_file *alac, unsigned char *inbuffer, void *outbuffer, int *outputsize);
++void alac_decode_frame(alac_file *alac, unsigned char *inbuffer, int inputsize, void *outbuffer,
++                       int *outputsize);
+ void alac_set_info(alac_file *alac, char *inputbuffer);
+ void alac_allocate_buffers(alac_file *alac);
+ void alac_free(alac_file *alac);
+ 
+ struct alac_file {
+   unsigned char *input_buffer;
++  unsigned char *input_start;
++  unsigned char *input_end; /* one past the last byte of the packet */
+   int input_buffer_bitaccumulator; /* used so we can do arbitrary
+                                       bit reads */
+ 
+--- a/player.c
++++ b/player.c
+@@ -187,7 +187,7 @@
+ #ifdef CONFIG_HAMMERTON
+         if (config.decoder_in_use == 1 << decoder_hammerton) {
+       int buffer_size = conn->frames_per_packet * conn->input_bytes_per_frame;
+-      alac_decode_frame(conn->decoder_info, packet, (unsigned char *)dest, &buffer_size);
++      alac_decode_frame(conn->decoder_info, packet, length, (unsigned char *)dest, &buffer_size);
+     } else
+ #endif
+     {
+--- a/rtsp.c
++++ b/rtsp.c
+@@ -3618,7 +3618,24 @@
+       while ((found = strsep(&pfmtp, " \t")) != NULL && i < max_param) {
+         conn->stream.fmtp[i++] = atoi(found);
+       }
+-      // here we should check the sanity of the fmtp values
++      // The decoder's buffers are sized from these values and the sender chooses
++      // them. AirPlay 1 always sends 352 frames of 16-bit stereo. On anything the
++      // decoder cannot take, refuse, and leave safe values behind: the sender can
++      // still go on to RECORD.
++      if ((conn->stream.fmtp[1] < 1) || (conn->stream.fmtp[1] > 4096) ||
++          (conn->stream.fmtp[3] != 16) || (conn->stream.fmtp[7] != 2) ||
++          (conn->stream.fmtp[6] < 1) || (conn->stream.fmtp[6] > 30) ||
++          (conn->stream.fmtp[11] < 8000) || (conn->stream.fmtp[11] > 192000)) {
++        warn("Invalid Announce message -- unusable fmtp: %d frames, %d bits, %d channels, %d Hz.",
++             conn->stream.fmtp[1], conn->stream.fmtp[3], conn->stream.fmtp[7],
++             conn->stream.fmtp[11]);
++        conn->stream.fmtp[1] = 352;
++        conn->stream.fmtp[3] = 16;
++        conn->stream.fmtp[6] = 14;
++        conn->stream.fmtp[7] = 2;
++        conn->stream.fmtp[11] = 44100;
++        resp->respcode = 456; // 456 - Header Field Not Valid for Resource
++      }
+       // for (i = 0; i < sizeof(conn->stream.fmtp) / sizeof(conn->stream.fmtp[0]); i++)
+       //  debug(1,"  fmtp[%2d] is: %10d",i,conn->stream.fmtp[i]);
+ 

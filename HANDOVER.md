@@ -19,6 +19,16 @@ what was still open in them is below.
 | kernel | 6.18.48-r34 by `nq-kernel-ota` 2026-12-13 (eth0 keeps `f8:8f:ca:20:3e:97`; full diag clean, `nq-captures/20261213-223319/`) | not recorded on 2026-11-14 — read `uname -r`; v2.1.x wants r33 through `nq-kernel-ota` |
 | reach | cable (Kea reservation, Wi-Fi switched off in the app while it is in), USB gadget `172.16.43.1`, eth-direct `10.42.0.2` | only from the cottage LAN; the Tailscale hop wants a password not in 1Password |
 
+**Unreleased on the Prague Q (2026-12-17):** device r141, `nexusq-control` r83,
+`shairport-sync` 5.5.2-r103 and `sendspin-cli` 1.0.1-r0 by `apk add` (CHANGELOG
+`[Unreleased]`; full diag clean, `nq-captures/20261217-011352/`). Not in the OTA
+repo yet. GitHub #11, #14, #15 and #16 wait for that release.
+
+- [ ] **Prague Q:** play one 44.1 kHz track from Roon without turning Roon off and
+      on first (the r140 hold is verified with a test writer only).
+- [ ] **Sendspin:** play from a real Music Assistant (verified against the
+      reference server only).
+
 **v2.3.1 (2026-12-14): the image release.** The v2.3.0 candidate image was
 silent (no `audio` group for `user`, pmaports 2026-12-01) and was never
 published; v2.3.1 is it fixed, with `nexusq-control` r82 and `librespot`

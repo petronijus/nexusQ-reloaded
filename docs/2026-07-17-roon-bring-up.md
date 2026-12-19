@@ -52,6 +52,10 @@ identical to what the device now runs ([[bake-successes-into-build]]).
    - **RAAT's audio threads got no SCHED_FIFO**: its `sched_setscheduler` was
      failing inside the sandbox because `user@10000.service` had no RTPRIO limit.
      Fix: `user@10000.service.d/rtprio.conf` (`LimitRTPRIO=50`).
+     **Corrected 2026-12-17 (GitHub #16): that never took effect.** RAATServer
+     asks for SCHED_RR 95 (hard-coded), so it is still refused and runs at normal
+     priority; the buffer sizes below are what cured the choppiness. The limit
+     stays at 50 on purpose, see `docs/2026-12-17-airplay-and-roon-underruns.md`.
    - **Core-side Device Setup → Buffer Size** — RAAT's default 40 ms buffer is too
      tight for this chain; Petr raised it in the Roon UI. **User action, stored on
      the Core** (persists across our reflashes — nothing to bake).
