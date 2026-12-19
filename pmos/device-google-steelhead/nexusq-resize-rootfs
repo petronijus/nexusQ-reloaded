@@ -90,6 +90,20 @@ fi
 
 sectors_of() { cat "/sys/class/block/$1/size" 2>/dev/null || echo 0; }
 
+# Does the kernel have this partition where the table on disk has it? They differ
+# when a split wrote the table and the kernel did not take it. This script runs
+# again in the same boot (nexusq-storage-check.timer, the end of an OTA), and
+# growing the root to the kernel's old, larger p13 would then run into slot B.
+kernel_matches_table() {  # kernel_matches_table <disk name> <partition name>
+	_t=$(sfdisk -d "/dev/$1" 2>/dev/null |
+		sed -n "s|^/dev/$2 *: *start= *\([0-9]*\), *size= *\([0-9]*\).*|\1 \2|p")
+	_k="$(cat "/sys/class/block/$2/start" 2>/dev/null) $(sectors_of "$2")"
+	[ "$_t" = "$_k" ] && return 0
+	log "ERROR: the kernel has $2 at '$_k', the table on disk at '$_t' (start, size)."
+	log "Formatting and growing nothing until a reboot reads the table."
+	return 1
+}
+
 # Wait (bounded) for a block device node to appear after BLKPG added it.
 wait_for_node() {
 	_i=0
@@ -149,11 +163,15 @@ split_ab() {  # split_ab <disk name> <A part name> <A partno> <fs bytes>
 	: > "$PENDING"
 	sfdisk --no-reread --no-tell-kernel -f -q "/dev/$_disk" < "$_new"
 	resizepart "/dev/$_disk" "$_anr" "$_asz"
-	partx -a --nr "$_bnr" "/dev/$_disk"
+	# udev watches the disk and may add slot B first, as soon as sfdisk closes it;
+	# partx then fails on a partition that is exactly right. Only what the kernel
+	# ends up with counts, and that is checked next.
+	partx -a --nr "$_bnr" "/dev/$_disk" || log "partx could not add $_b; checking what the kernel has"
 
-	if [ "$(sectors_of "$_a")" != "$_asz" ] || [ "$(sectors_of "$_b")" != "$_bsz" ]; then
+	if [ "$(sectors_of "$_a")" != "$_asz" ] || [ "$(sectors_of "$_b")" != "$_bsz" ] ||
+		[ "$(cat "/sys/class/block/$_b/start" 2>/dev/null)" != "$_bst" ]; then
 		log "ERROR: the kernel does not see the new layout (A $(sectors_of "$_a"), B $(sectors_of "$_b"))."
-		log "The table on disk is written; NOT growing the root. The next boot reads it and finishes."
+		log "The table on disk is written; NOT growing the root. A reboot reads it and finishes."
 		exit 1
 	fi
 	format_slot_b "/dev/$_b"
@@ -184,8 +202,10 @@ if [ -e "/sys/class/block/$ROOT_NAME/partition" ]; then
 		if [ -e "/sys/class/block/$b_name" ]; then
 			# The table has slot B. If this script created it and the kernel update
 			# did not verify last boot, finish the job; otherwise leave it alone.
+			[ ! -f "$PENDING" ] || kernel_matches_table "$disk" "$b_name" || exit 1
 			format_slot_b "/dev/$b_name"
 		else
+			kernel_matches_table "$disk" "$ROOT_NAME" || exit 1
 			split_ab "$disk" "$ROOT_NAME" "$partno" "$fs_bytes"
 		fi
 	fi
@@ -201,6 +221,9 @@ if [ "$(( part_bytes - fs_bytes ))" -lt 268435456 ]; then
 	exit 0
 fi
 
+if [ -n "${disk:-}" ]; then
+	kernel_matches_table "$disk" "$ROOT_NAME" || exit 1
+fi
 log "growing $ROOT_DEV ext4 from ${fs_bytes} to ${part_bytes} B"
 resize2fs "$ROOT_DEV"
 touch "$FLAG"

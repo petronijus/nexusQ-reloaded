@@ -108,8 +108,13 @@ check "table and slot B untouched"                "$out" '^UNCHANGED$'
 
 echo "=== 3. the kernel does not take the new layout: never grow into slot B ==="
 out=$(run_case 2900M '
+exec 9<$L; flock -x 9   # keeps the host udev from handing the kernel the new layout
 mkdir -p /stub; printf "#!/bin/sh\nexit 1\n" > /stub/resizepart; chmod +x /stub/resizepart
 PATH=/stub:$PATH run
+cp $STATE/gpt-before-ab.sfdisk /before
+echo "again in the same boot: $(run 2>&1 | tail -1)"
+cmp -s /before $STATE/gpt-before-ab.sfdisk && echo OLD-TABLE-KEPT
+exec 9<&-
 echo "fs after failed run=$(dumpe2fs -h ${L}p13 2>/dev/null | awk -F: "/Block count/{gsub(/ /,\"\",\$2);print \$2}")"
 [ -f $STATE/.rootfs-resized ] && echo FLAG-SET || echo FLAG-NOT-SET
 # "reboot": the kernel reads the table from disk
@@ -121,6 +126,8 @@ echo "after reboot: kernel p13=$(cat /sys/class/block/${N}p13/size) label p14=$(
 echo "rootsize=$(df -k $ROOT | awk "NR==2{print \$2}")"')
 check "failed run exits non-zero"                 "$out" '^rc=1$'
 check "the root ext4 was NOT grown"               "$out" '^fs after failed run=742400$'
+check "a second run in the same boot refuses too"  "$out" '^again in the same boot: rc=1$'
+check "and keeps the original table"              "$out" '^OLD-TABLE-KEPT$'
 check "flag not set, so the next boot runs again" "$out" '^FLAG-NOT-SET$'
 check "next boot formats slot B"                  "$out" 'after reboot: kernel p13=13788160 label p14=pmOS_root_b'
 check "next boot grows slot A"                    "$out" '^rootsize=6[0-9]{6}$'
@@ -133,6 +140,35 @@ layout')
 check "exits 0"                                   "$out" '^rc=0$'
 check "no slot B is created"                      "$(printf '%s' "$out" | grep -c 'Dp14' || true)" '^0$'
 check "p13 left at its factory size"              "$out" 'Dp13 : start= *3200000, size= *27577344'
+
+echo "=== 5. udev adds slot B before partx does: the split still finishes ==="
+out=$(run_case 2900M '
+mkdir -p /stub; R=$(command -v partx)
+printf "#!/bin/sh\n%s \"\$@\" 2>/dev/null\necho RACED\nexec %s \"\$@\"\n" $R $R > /stub/partx; chmod +x /stub/partx
+PATH=/stub:$PATH run
+echo "label p14=$(blkid -o value -s LABEL ${L}p14)"
+echo "rootsize=$(df -k $ROOT | awk "NR==2{print \$2}")"
+[ -f $STATE/.ab-split-pending ] && echo PENDING-LEFT || echo PENDING-CLEARED')
+check "partx ran after slot B was there"          "$out" '^RACED$'
+check "exits 0"                                   "$out" '^rc=0$'
+check "slot B is formatted"                       "$out" '^label p14=pmOS_root_b$'
+check "root grew to fill slot A"                  "$out" '^rootsize=6[0-9]{6}$'
+check "pending marker cleared"                    "$out" '^PENDING-CLEARED$'
+
+echo "=== 6. the kernel has slot B at another size: stop, format and grow nothing ==="
+out=$(run_case 2900M '
+mkdir -p /stub; exec 9<$L; flock -x 9   # keeps the host udev from correcting the wrong size
+printf "#!/bin/sh\naddpart $L 14 16988160 2048\nexit 1\n" > /stub/partx; chmod +x /stub/partx
+PATH=/stub:$PATH run 2>&1
+echo "again in the same boot: $(run 2>&1 | tail -1)"
+exec 9<&-
+echo "fs after failed run=$(dumpe2fs -h ${L}p13 2>/dev/null | awk -F: "/Block count/{gsub(/ /,\"\",\$2);print \$2}")"
+[ -f $STATE/.ab-split-pending ] && echo PENDING-LEFT || echo PENDING-CLEARED')
+check "exits non-zero"                            "$out" '^rc=1$'
+check "says why"                                  "$out" 'the kernel does not see the new layout'
+check "the root ext4 was NOT grown"               "$out" '^fs after failed run=742400$'
+check "a second run in the same boot refuses too"  "$out" '^again in the same boot: rc=1$'
+check "slot B still owed to the next boot"        "$out" '^PENDING-LEFT$'
 
 echo
 echo "================ $PASS passed, $FAIL failed ================"
