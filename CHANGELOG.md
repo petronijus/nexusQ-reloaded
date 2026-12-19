@@ -6,6 +6,15 @@ All notable changes to Nexus Q Reloaded. Format follows
 
 ## [Unreleased]
 
+## [2.4.0] — 2026-12-19 — Roon's silent tracks, steadier AirPlay, Sendspin
+
+Device r142, `nexusq-control` r83, `shairport-sync` 5.5.2-r103 and the new
+`sendspin-cli` 1.0.1-r0. The kernel stays 6.18.48-r34, the app 1.29.0.
+
+Thanks to Eric Saletel (@Es-ci) for the Roon fix and the realtime-priority
+analysis (GitHub #15, #16), and to Jarrett V (@jarrettv) for the Sendspin player
+(GitHub #14) and the AirPlay field report (#11).
+
 ### Added — Sendspin, Music Assistant's own protocol (device **r141**, `sendspin-cli` **1.0.1-r0**, `nexusq-control` **r83**)
 
 Music Assistant could reach the Q only over AirPlay 1: 44.1 kHz/16-bit ALAC,
@@ -45,6 +54,27 @@ Ethernet rule, the persist store and the off default were added in review. Note:
   claimed; RAATServer asks for 95. The limit stays, because the measurement shows
   no gain from raising it (GitHub #16).
 - Note: `docs/2026-12-17-airplay-and-roon-underruns.md`.
+
+### Fixed — the first boot after a flash could leave the storage half set up (device **r142**)
+
+The first boot cuts the eMMC into the two rootfs slots, formats slot B and grows
+the root. udev watches the disk and can add slot B to the kernel before our
+`partx` does; `partx` then failed on a partition that was exactly right and the
+script stopped, so slot B stayed unformatted and the root at the image's ~3 GB
+until the storage check ten minutes later, or the next boot, finished the job. Found as a docker test
+that failed about once in 14 runs on a loaded desktop; not seen on a unit.
+
+- A failed `partx` no longer stops the split. What the kernel ends up with
+  decides: both sizes, and now slot B's start too.
+- Found in review, older than this change: after a split the kernel had not
+  taken, a second run in the same boot (the storage check runs ten minutes after
+  boot) grew the root to its old size, over slot B, and the next boot would not
+  have mounted it. It needs `resizepart` to fail, which no unit has been seen to
+  do. Every run now compares the kernel with the table on disk before it splits,
+  formats or grows, and stops if the partition it is about to change differs.
+- Tests: `tests/test_ab_split.sh` section 5 (slot B already added), section 6
+  (slot B at a wrong size), and second runs in the same boot in 3 and 6; each
+  seen failing without its part of the fix.
 
 ### Fixed — Roon shows a track playing and the Q is silent (device **r140**)
 

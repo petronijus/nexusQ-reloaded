@@ -15,14 +15,22 @@ what was still open in them is below.
 
 | | Prague Q (`steelhead`, cable `nexusq.home.arpa` = 192.168.20.230) | Cottage Q (`nexus-q-sumperak`, cottage LAN only) |
 |---|---|---|
-| release | **v2.3.0**: device r139, control r80, mqtt r20 and kernel-ota r12 by `apk add` 2026-12-13 (the same builds the repo carries); before it v2.2.0 by a System update 2026-12-04 (device r138, control r76, systemd 263); before it v2.1.2 + its first OTA job (2026-11-15 23:00: 254 packages, apk-tools 3.0.9, systemd 262.2) with control r73, mqtt r18, rootfs-ab r7 by hand; device r133 and librespot 0.8.0-r100 by hand 2026-11-16 18:52 (full diag clean, `nq-captures/20261116-185433/`); device r134 by `apk add` 2026-11-22 14:23; rootfs slot B committed | v2.1.2, upgraded 2026-11-14 from r117 (the upgrade the 600 s timeout cut, then finished by hand) |
+| release | **v2.4.0** image (slot b, 2026-12-19); before it **v2.3.0**: device r139, control r80, mqtt r20 and kernel-ota r12 by `apk add` 2026-12-13 (the same builds the repo carries); before it v2.2.0 by a System update 2026-12-04 (device r138, control r76, systemd 263); before it v2.1.2 + its first OTA job (2026-11-15 23:00: 254 packages, apk-tools 3.0.9, systemd 262.2) with control r73, mqtt r18, rootfs-ab r7 by hand; device r133 and librespot 0.8.0-r100 by hand 2026-11-16 18:52 (full diag clean, `nq-captures/20261116-185433/`); device r134 by `apk add` 2026-11-22 14:23; rootfs slot B committed | v2.1.2, upgraded 2026-11-14 from r117 (the upgrade the 600 s timeout cut, then finished by hand) |
 | kernel | 6.18.48-r34 by `nq-kernel-ota` 2026-12-13 (eth0 keeps `f8:8f:ca:20:3e:97`; full diag clean, `nq-captures/20261213-223319/`) | not recorded on 2026-11-14 — read `uname -r`; v2.1.x wants r33 through `nq-kernel-ota` |
 | reach | cable (Kea reservation, Wi-Fi switched off in the app while it is in), USB gadget `172.16.43.1`, eth-direct `10.42.0.2` | only from the cottage LAN; the Tailscale hop wants a password not in 1Password |
 
-**Unreleased on the Prague Q (2026-12-17):** device r141, `nexusq-control` r83,
-`shairport-sync` 5.5.2-r103 and `sendspin-cli` 1.0.1-r0 by `apk add` (CHANGELOG
-`[Unreleased]`; full diag clean, `nq-captures/20261217-011352/`). Not in the OTA
-repo yet. GitHub #11, #14, #15 and #16 wait for that release.
+**v2.4.0 (2026-12-19): the next full release** (image, OTA repo): device r142,
+`nexusq-control` r83, `shairport-sync` 5.5.2-r103, `sendspin-cli` 1.0.1-r0; the
+kernel (r34) and the app (1.29.0) do not change. The cottage Q takes it in place
+of v2.3.1, in the order of its section below. The Prague Q runs the v2.4.0 image: rootfs
+in A/B slot b (committed 2026-12-19 22:48, written over ssh with
+`scripts/deploy-rootfs-slot.sh`, root's `authorized_keys` copied in by hand);
+full diag clean (`nq-captures/20261219-224956/`) except the CPU peaking at
+105-106 °C under load and throttling as it should, higher than the 92-96 °C of
+earlier captures, with a USB audio host streaming in at the time. Before, it ran
+its packages from 2026-12-17
+(device r141; full diag clean, `nq-captures/20261217-011352/`). Once it is out:
+close GitHub #11, and #9 pointing at Sendspin.
 
 - [ ] **Prague Q:** play one 44.1 kHz track from Roon without turning Roon off and
       on first (the r140 hold is verified with a test writer only).
