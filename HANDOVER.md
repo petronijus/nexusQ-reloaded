@@ -175,7 +175,7 @@ order in `PLAN.md`: the Prague Q first, never the cottage Q first.
 - [ ] Unexercised on 6.18: ethernet after a cold power-cycle (patches
       0006/0008/0012), HDMI, fastboot-over-ssh (0044), and kernel-ota's
       rollback module-restore path (runs only when a trial kernel fails).
-- [ ] Test nits from `just ci` (no fault): `companion/app/test/eq_card_test.dart:954`
+- [x] Test nits from `just ci` (no fault): `companion/app/test/eq_card_test.dart:954`
       taps "Reset to flat" at an off-screen offset;
       `pmos/device-google-steelhead/tests/test_uac2_silence_producer.py:190`
       leaves a file open (ResourceWarning).

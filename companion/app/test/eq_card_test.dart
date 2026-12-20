@@ -951,6 +951,7 @@ void main() {
       final savedGain = (saved[0] as Map)['gain_db'] as double;
 
       // flatten, then tap the chip: the EQ must come back to what was saved
+      await reveal(tester, find.byTooltip('Reset to flat'));
       await tester.tap(find.byTooltip('Reset to flat'));
       await tester.pumpAndSettle();
       await reveal(tester, find.widgetWithText(InputChip, 'Vinyl'));

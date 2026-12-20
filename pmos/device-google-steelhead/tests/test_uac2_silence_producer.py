@@ -188,7 +188,8 @@ class ProducerLoop(unittest.TestCase):
             }
         )
         self.assertEqual(self.suspends, [True, False, False])
-        self.assertEqual(open(self.consumer).read(), OPEN)
+        with open(self.consumer) as fh:
+            self.assertEqual(fh.read(), OPEN)
         self.assertTrue(any("resumed again" in m for m in self.logs), self.logs)
 
     def swallow_once_then_obey(self, on):
