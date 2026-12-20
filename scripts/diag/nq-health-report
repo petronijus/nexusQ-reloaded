@@ -535,7 +535,14 @@ def analyze(rows, events, snap_text, mem_rows=None):
     monos = [r.get("t_mono", 0) for r in rows if isinstance(r.get("t_mono"), int)]
     deltas = [b - a for a, b in zip(monos, monos[1:]) if 0 < b - a < 3600]
     interval = int(statistics.median(deltas)) if deltas else 5
-    span = (monos[-1] - monos[0]) if len(monos) >= 2 else 0
+    # t_mono restarts at a boot and the rotated log joins several boots: add up
+    # the time inside each, never across the restart.
+    timed = [r for r in rows if isinstance(r.get("t_mono"), int)]
+    span = sum(
+        b["t_mono"] - a["t_mono"]
+        for a, b in zip(timed, timed[1:])
+        if b["t_mono"] > a["t_mono"] and a.get("boot_id") == b.get("boot_id")
+    )
 
     # ---- nexusqd hang: alive but control socket unresponsive ----
     hang = [r for r in rows if r.get("nq_alive") == 1 and r.get("nq_resp") == 0]

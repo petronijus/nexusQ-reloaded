@@ -10,12 +10,13 @@
 # built image. This is the other half: build output -> inactive slot, with no
 # cable and no fastboot.
 #
-#   scripts/deploy-rootfs-slot.sh [--try] [--reboot] output/google-steelhead.img
+#   scripts/deploy-rootfs-slot.sh [--try] [--reboot] [--keyless] output/google-steelhead.img
 #
 #   (no flag)  write + verify the inactive slot, change nothing about booting
 #   --try      also arm a one-shot trial of that slot (nq-rootfs-ab try)
 #   --reboot   with --try: reboot into it, wait, and report whether the unit's
 #              health gate committed it (nq-rootfs-ab autopromote)
+#   --keyless  with --try: boot a slot without root's authorized_keys anyway
 #
 # What it guarantees, in order:
 #   - the host it talks to answers `hostname` = steelhead (never trust an IP);
@@ -31,20 +32,24 @@
 # The image must be RAW ext4 (output/google-steelhead.img). A sparse image
 # (nexusq-rootfs-*-sparse.img) is refused -- convert it with simg2img first.
 #
+# Exit status: 0 done, 1 failed, 2 usage, 3 rebooted but the new system refuses
+# our login, so the outcome is unknown.
+#
 # Env: NQ_SSH_TARGET (default: the USB gadget's link-local address).
 set -euo pipefail
 
-TRY=0; REBOOT=0; IMG=""
+TRY=0; REBOOT=0; KEYLESS=0; IMG=""
 for a in "$@"; do
     case "$a" in
         --try) TRY=1 ;;
         --reboot) REBOOT=1 ;;
-        -h|--help) sed -n '2,32p' "$0"; exit 0 ;;
+        --keyless) KEYLESS=1 ;;
+        -h|--help) sed -n '2,36p' "$0"; exit 0 ;;
         -*) echo "unknown option $a" >&2; exit 2 ;;
         *) IMG=$a ;;
     esac
 done
-[ -n "$IMG" ] || { echo "usage: $0 [--try] [--reboot] <raw rootfs image>" >&2; exit 2; }
+[ -n "$IMG" ] || { echo "usage: $0 [--try] [--reboot] [--keyless] <raw rootfs image>" >&2; exit 2; }
 [ -f "$IMG" ] || { echo "no such image: $IMG" >&2; exit 2; }
 [ "$REBOOT" = 0 ] || [ "$TRY" = 1 ] || { echo "--reboot needs --try" >&2; exit 2; }
 
@@ -52,6 +57,20 @@ TARGET=${NQ_SSH_TARGET:-root@fe80::1a:11ff:fe00:1%enx021a11000002}
 SSH=(ssh -o IdentityAgent=none -o ConnectTimeout=10 -o ServerAliveInterval=15 "$TARGET")
 say() { echo "deploy-rootfs-slot: $*"; }
 die() { echo "deploy-rootfs-slot: ERROR: $*" >&2; exit 1; }
+
+# TESTABLE:probe
+# What answers at the address? "up": it takes our login; "locked": an sshd
+# refuses our key, as a public image does (it carries none); "stranger": another
+# host key than the unit's, which the persist store carries across slots;
+# "down" otherwise.
+# BatchMode, or ssh would stop at a password prompt.
+probe() {
+    local err
+    if err=$("${SSH[0]}" -o BatchMode=yes "${SSH[@]:1}" true 2>&1); then echo up
+    elif grep -q 'Host key verification failed' <<<"$err"; then echo stranger
+    elif grep -q 'Permission denied' <<<"$err"; then echo locked
+    else echo down; fi
+}
 
 # --- the image -------------------------------------------------------------
 magic=$(od -An -tx4 -N4 "$IMG" | tr -d ' ')
@@ -110,7 +129,7 @@ new_uuid=$("${SSH[@]}" "blkid -s UUID -o value $dev")
 # fstab's / entry must name this slot's filesystem (the initramfs mounts /, so
 # it is not load-bearing for the boot, but systemd must not be told / is a
 # device it is not running from -- same fix nq-rootfs-ab populate applies).
-"${SSH[@]}" sh -s -- "$dev" "$new_uuid" <<'REMOTE' || die "post-write fixups on the slot failed"
+keys=$("${SSH[@]}" sh -s -- "$dev" "$new_uuid" <<'REMOTE'
 set -e
 dev=$1; uuid=$2; mnt=/run/nq-deploy-slot
 mkdir -p "$mnt"
@@ -121,11 +140,18 @@ awk -v u="UUID=$uuid" '$2 == "/" && $0 !~ /^[[:space:]]*#/ { $1 = u; print; next
     "$mnt/etc/fstab" > "$mnt/etc/fstab.new"
 mv "$mnt/etc/fstab.new" "$mnt/etc/fstab"
 grep -q "^UUID=$uuid / " "$mnt/etc/fstab"
+if [ -s "$mnt/root/.ssh/authorized_keys" ]; then echo yes; else echo no; fi
 sync
 REMOTE
+) || die "post-write fixups on the slot failed"
 say "slot $slot written and verified: label=$old_label uuid=$new_uuid, fstab updated"
 
 [ "$TRY" = 1 ] || { say "done. Boot it once with: nq-rootfs-ab try $slot && systemctl reboot"; exit 0; }
+
+# A healthy slot commits itself, so a trial of a system without our key can end
+# with a unit nobody can log in to.
+[ "$keys" = yes ] || [ "$KEYLESS" = 1 ] || die "slot $slot has no /root/.ssh/authorized_keys (a public image carries none); \
+copy the key in first, or pass --keyless to boot it without ssh access"
 
 "${SSH[@]}" nq-rootfs-ab try "$slot" >/dev/null || die "nq-rootfs-ab try $slot failed"
 say "one-shot trial of slot $slot armed"
@@ -134,7 +160,21 @@ say "one-shot trial of slot $slot armed"
 say "rebooting into slot $slot"
 "${SSH[@]}" systemctl reboot || true
 sleep 15
-for _ in $(seq 60); do "${SSH[@]}" true 2>/dev/null && break; sleep 5; done
+for _ in $(seq 60); do
+    state=$(probe)
+    [ "$state" = down ] || break
+    sleep 5
+done
+case "$state" in
+    stranger)
+        say "something answers at $TARGET with a different host key; NOT verified as the unit"
+        exit 3 ;;
+    locked)
+        say "an sshd answers at $TARGET and refuses this login, as a slot without our ssh key does."
+        say "Whether slot $slot was committed was NOT checked. A trial that fails its health gate keeps"
+        say "running until the next reboot or power cycle, which returns the unit to slot $running."
+        exit 3 ;;
+esac
 host=$("${SSH[@]}" hostname) || die "the unit did not come back within 5 min -- a power cycle returns it to slot $running"
 [ "$host" = steelhead ] || die "came back as '$host'"
 now=$("${SSH[@]}" nq-rootfs-ab status | awk '/running slot/ {print $5; exit}')
