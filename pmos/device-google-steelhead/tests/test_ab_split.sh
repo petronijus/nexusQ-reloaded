@@ -170,6 +170,27 @@ check "the root ext4 was NOT grown"               "$out" '^fs after failed run=7
 check "a second run in the same boot refuses too"  "$out" '^again in the same boot: rc=1$'
 check "slot B still owed to the next boot"        "$out" '^PENDING-LEFT$'
 
+echo "=== 7. slot A was shortened but slot B never added: a second run changes nothing ==="
+out=$(run_case 2900M '
+exec 9<$L; flock -x 9   # keeps the host udev from adding slot B itself
+mkdir -p /stub; printf "#!/bin/sh\nexit 1\n" > /stub/partx; chmod +x /stub/partx
+PATH=/stub:$PATH run >/dev/null 2>&1
+echo "kernel p13=$(cat /sys/class/block/${N}p13/size) p14=$(cat /sys/class/block/${N}p14/size 2>/dev/null)"
+PATH=/stub:$PATH run 2>&1
+exec 9<&-
+echo "fs after=$(dumpe2fs -h ${L}p13 2>/dev/null | awk -F: "/Block count/{gsub(/ /,\"\",\$2);print \$2}")"')
+check "the kernel has the short slot A and no slot B" "$out" '^kernel p13=13788160 p14=$'
+check "the second run exits non-zero"             "$out" '^rc=1$'
+check "and says what is missing"                  "$out" 'the table on disk has slot B .*, the kernel does not'
+check "the root ext4 was NOT grown"               "$out" '^fs after=742400$'
+
+echo "=== 8. sfdisk gives no table: stop with its own message ==="
+out=$(run_case 2900M '
+mkdir -p /stub; printf "#!/bin/sh\nexit 1\n" > /stub/sfdisk; chmod +x /stub/sfdisk
+PATH=/stub:$PATH run 2>&1')
+check "exits non-zero"                            "$out" '^rc=1$'
+check "says the table could not be read"          "$out" 'cannot read .*p13 from the partition table'
+
 echo
 echo "================ $PASS passed, $FAIL failed ================"
 [ "$FAIL" -eq 0 ]

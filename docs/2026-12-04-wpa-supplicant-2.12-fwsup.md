@@ -112,7 +112,9 @@ inferred from the name, not observed.
 Also from that diag, not fixed here:
 - the watchdog's chip reset unloads brcmfmac while wlan0 is up, which leaves
   five `bus is down` / `wsec_key error (-5)` / `xmit rejected` lines in the
-  kernel log; take wlan0 down first;
+  kernel log; take wlan0 down first (done in r143; on the Prague Q on 2026-12-20,
+  one reset each with Wi-Fi associated: those five lines with r142's reset, none
+  with r143's, associated again after both);
 - wpa_supplicant 2.12.1 logs `bgscan simple: Failed to enable signal strength
   monitoring` after every connect, although `iw phy` lists `CQM_RSSI_LIST`.
 

@@ -1976,7 +1976,7 @@ Capture: `nq-captures/20261122-142459/` (Prague Q, diag after r134). Context in
 - [ ] **The cottage Q logged a WiFi repair**: Home Assistant shows
       `wifi_repairs` = 1 at 2026-11-21 19:15 UTC, on device r133 (no ladder yet).
       Read its watchdog log at the next visit.
-- [ ] **Watchdog stop takes ~40 s**: `systemctl restart nexusq-wifi-watchdog`
+- [x] (2026-12-20: not reproduced on v2.4.0, two restarts took 0.6 s and 0.4 s) **Watchdog stop takes ~40 s**: `systemctl restart nexusq-wifi-watchdog`
       after the r134 install hung that long; the shell likely defers SIGTERM
       until its `sleep 30` child exits. Check and make the stop prompt.
 
@@ -2010,7 +2010,7 @@ Diagnosis in `docs/2026-11-14-spotify-connection-drop.md`; the upgrade and OTA i
 - [ ] **A round-trip test for every Spirc's read-then-write of the level**
       (`userspace/nexusq-alsa-vol/tests/test_player_mappings.c` checks only Spotify's own grid):
       arbitrary sink levels (15 %, 37 %, raw `pa_volume_t`) must move by a few units at most.
-- [ ] **First-boot errors seen again on v2.3.1** (`nq-captures/20261214-225827/`):
+- [ ] (2026-12-20: fixed in device r143 and nexusq-sgx r2; tick once seen on a unit) **First-boot errors seen again on v2.3.1** (`nq-captures/20261214-225827/`):
       `userspace/nexusq-sgx/nq-sgx-fetch` gives the DDK's LICENSE only the TI origin (check whether
       the Maemo mirror carries it), and `pmos/device-google-steelhead/nexusq-wifi-watchdog:420`
       `wc -l < "$LOG" 2>/dev/null` lets ash's redirect error escape on a boot without the log.

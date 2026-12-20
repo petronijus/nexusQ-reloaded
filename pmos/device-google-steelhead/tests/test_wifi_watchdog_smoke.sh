@@ -57,7 +57,8 @@ S
 chmod +x /stub/*
 ${5:-}
 PATH=/stub:\$PATH NQ_WIFI_INTERVAL=1 NQ_WIFI_HEARTBEAT=1 NQ_LOGDIR=/log NQ_RUNDIR=/run/nq \
-    timeout $4 sh /wd >/dev/null 2>&1
+    timeout $4 sh /wd >/dev/null 2>/tmp/stderr
+echo "--- stderr"; cat /tmp/stderr
 echo "--- log"; cat /log/wifi-watchdog.jsonl
 echo "--- lines \$(wc -l < /log/wifi-watchdog.jsonl)"
 EOF
@@ -67,6 +68,7 @@ echo "=== 1. a healthy link: ok checks carry the real loss and signal ==="
 out=$(run_case iw-link-connected.txt ip-route-default.txt ping-ok.txt 4)
 check "a start event is logged"                   "$out" '"ev":"start"'
 check "ok check with loss 0 and signal -45"       "$out" '"st":"ok","loss":0,"sig":"-45","fails":0'
+check "a first boot without a log starts without an error" "$(printf '%s' "$out" | grep -c "can't open" || true)" '^0$'
 check "timestamps are numbers (NOW was set)"      "$out" '^\{"t":[0-9]+,"st":"ok"'
 
 echo "=== 2. a dead link: bad checks count up ==="

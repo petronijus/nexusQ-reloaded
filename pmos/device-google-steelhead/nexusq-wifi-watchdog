@@ -335,6 +335,11 @@ mmc_host_of() {
 chip_reset() {
 	_host=$(mmc_host_of)
 	_drv=/sys/bus/platform/drivers/omap_hsmmc
+	# Take wlan0 down first: unloading under a live connection makes wpa_supplicant
+	# and the stack talk to a bus that is gone (five `bus is down` / `wsec_key
+	# error` / `xmit rejected` lines in the kernel log, 2026-12-04).
+	timeout -k 2 10 nmcli device disconnect "$IFACE" >/dev/null 2>&1
+	timeout -k 2 10 ip link set "$IFACE" down >/dev/null 2>&1
 	timeout -k 5 40 modprobe -r brcmfmac_wcc brcmfmac >/dev/null 2>&1
 	if [ -e "$_drv/$_host" ]; then
 		echo "$_host" > "$_drv/unbind" 2>/dev/null
@@ -417,7 +422,9 @@ reconnect() {
 	record_repair reconnect "$up" "$after"
 }
 
-LOG_LINES=$(wc -l < "$LOG" 2>/dev/null || echo 0)
+# No log yet on a first boot: ash reports a failed `<` itself, past the 2>.
+LOG_LINES=0
+[ ! -f "$LOG" ] || LOG_LINES=$(wc -l < "$LOG")
 fails=0
 downs=0
 last_heal=0

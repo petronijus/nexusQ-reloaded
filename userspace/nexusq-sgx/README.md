@@ -9,7 +9,7 @@ those libraries, unmodified, in musl processes; the GL/EGL/GBM front end is
 
 | Piece | What it does |
 |---|---|
-| `nq-sgx-fetch` (+ `.service`, `.timer`, `97-nexusq-sgx.preset`) | Downloads the seven TI libraries and TI's licence once per unit, from TI's git at the pinned commit `84a396a4` (Maemo Leste's mirror of the same files as the per-file fallback), verifies each against `ti443x.sha256` and installs the set in `/var/lib/sgx-ddk/lib` atomically. The blobs are never in an image or the OTA repo. |
+| `nq-sgx-fetch` (+ `.service`, `.timer`, `97-nexusq-sgx.preset`) | Downloads the seven TI libraries and TI's licence once per unit, from TI's git at the pinned commit `84a396a4` (per-file fallbacks: Maemo Leste's mirror of the same libraries, then a GitHub mirror of TI's repository at the same commit, the only other origin of the licence), verifies each against `ti443x.sha256` and installs the set in `/var/lib/sgx-ddk/lib` atomically. The blobs are never in an image or the OTA repo. |
 | `ld-linux-armhf.so.3` (`nq-glibc-compat.c`, `-abi.c`, `-mmap.S`) | The glibc ABI the blobs need on musl: their `DT_NEEDED ld-linux-armhf.so.3`, the nine fortify `__*_chk` functions, and per-caller `mmap`/`strerror_r` (glibc's 32-bit-offset `mmap@GLIBC_2.4` and GNU `strerror_r` for code linked against `libc.so.6`, musl's own for everyone else). Must be preloaded. |
 | `pvrsrvinit` | Calls the DDK's `SrvInit()` (microkernel upload) once per module load. Ours, MIT; TI's tool is closed and Maemo's copy carries no licence. |
 | `libdbm.so.1` | Maemo Leste's open (LGPL) buffer manager the DDK's `libpvr_dri_support` needs, built from the pinned Maemo source. |

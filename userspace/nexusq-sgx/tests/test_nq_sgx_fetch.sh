@@ -10,7 +10,7 @@ trap 'rm -rf "$work"' EXIT
 fails=0
 
 # Fixture "blobs": small files, with a sums list made from them.
-mkdir -p "$work/ti" "$work/maemo"
+mkdir -p "$work/ti" "$work/maemo" "$work/gh"
 for n in libsrv_um libsrv_init libusc libglslcompiler libGLESv2_PVR_MESA libpvr_dri_support libpvr2d; do
 	printf '%s fixture\n' "$n" >"$work/ti/$n.so.1.17.4948957"
 	cp "$work/ti/$n.so.1.17.4948957" "$work/maemo/"
@@ -19,7 +19,8 @@ printf 'TI TSPA fixture\n' >"$work/ti/LICENSE"
 (cd "$work/ti" && sha256sum ./* | sed 's#\./##') >"$work/sums"
 
 # Fake wget: -O <out> <url>; serves https://ti/...<file>?id=... from $work/ti
-# and https://maemo/...<file> from $work/maemo, by basename.
+# and https://maemo/...<file> from $work/maemo, https://gh/... from $work/gh,
+# by basename.
 cat >"$work/wget" <<'W'
 #!/bin/sh
 while [ $# -gt 1 ]; do
@@ -31,6 +32,7 @@ file=${file##*/}
 case $url in
 https://ti/*) src=$FIX/ti/$file ;;
 https://maemo/*) src=$FIX/maemo/$file ;;
+https://gh/*) src=$FIX/gh/$file ;;
 *) exit 1 ;;
 esac
 [ -f "$src" ] || exit 8
@@ -40,7 +42,7 @@ chmod +x "$work/wget"
 
 run() {
 	FIX=$work NQ_SGX_DIR="$work/state" NQ_SGX_SUMS="$work/sums" NQ_SGX_WGET="$work/wget" \
-		NQ_SGX_TI_URL=https://ti NQ_SGX_MAEMO_URL=https://maemo sh "$tool" >"$work/out" 2>&1
+		NQ_SGX_TI_URL=https://ti NQ_SGX_MAEMO_URL=https://maemo NQ_SGX_GH_URL=https://gh sh "$tool" >"$work/out" 2>&1
 }
 
 check() {
@@ -86,6 +88,13 @@ run
 rc=$?
 [ $rc -eq 0 ] && [ ! -e "$work/state/.fetch.stale1" ] && [ ! -e "$work/state/lib.old" ] && [ -f "$work/state/lib/.complete" ]
 check $? "temp dirs a killed run left behind are removed"
+
+rm -rf "$work/state"
+mv "$work/ti/LICENSE" "$work/gh/LICENSE"
+run
+rc=$?
+[ $rc -eq 0 ] && [ -f "$work/state/lib/.complete" ] && cmp -s "$work/state/lib/LICENSE" "$work/gh/LICENSE"
+check $? "a LICENSE TI does not deliver comes from the GitHub mirror"
 
 [ $fails -eq 0 ] && echo "PASS all" || echo "FAIL $fails"
 exit $((fails != 0))

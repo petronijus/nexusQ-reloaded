@@ -6,6 +6,33 @@ All notable changes to Nexus Q Reloaded. Format follows
 
 ## [Unreleased]
 
+### Fixed — small faults on first boot and in recovery (device **r143**, `nexusq-sgx` **1.17.4948957-r2**)
+
+- **The Wi-Fi watchdog's chip reset takes wlan0 down before it unloads
+  brcmfmac.** Unloading under a live connection left five `bus is down` /
+  `wsec_key error (-5)` / `xmit rejected` lines in the kernel log. Measured on
+  the Prague Q on 2026-12-20, one reset each: five lines before, none after, and
+  Wi-Fi associated again both times.
+- The watchdog no longer logs `can't open .../wifi-watchdog.jsonl` on a first boot.
+- **An avahi upgrade is taken.** Our `allow-interfaces` line made apk treat
+  `avahi-daemon.conf` as edited and leave every new version as `.apk-new`. The
+  package trigger now carries the list into the new file and keeps the replaced
+  one in `/var/lib/nexusq/avahi-daemon.conf.old`; other hand edits are not carried over.
+- **The first-boot A/B split** writes its marker to the disk before the new
+  partition table, stops when the table has a slot B the kernel does not, and
+  says so when the table cannot be read.
+- **The SGX licence file has a second origin.** Only TI served it, so one failed
+  download held back the whole set. A GitHub mirror of TI's repository at the
+  same commit now backs every file; the pinned sha256 still decides.
+
+### Fixed — tools
+
+- `nq-health-report`: the span no longer goes negative when the log joins two boots.
+- `deploy-rootfs-slot.sh --reboot`: a public image, which carries no ssh keys, is
+  reported as answering but refusing the login (exit 3), not as dead. `--try` now
+  refuses a slot without root's `authorized_keys` unless `--keyless` is given: a
+  healthy trial commits itself and would leave the unit without ssh access.
+
 ## [2.4.0] — 2026-12-19 — Roon's silent tracks, steadier AirPlay, Sendspin
 
 Device r142, `nexusq-control` r83, `shairport-sync` 5.5.2-r103 and the new

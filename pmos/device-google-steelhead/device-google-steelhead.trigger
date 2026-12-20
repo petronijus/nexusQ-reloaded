@@ -45,6 +45,34 @@ for dir in "$@"; do
 	grep -q '^Hidden=true' "$oa" || printf '\nHidden=true\n' >> "$oa"
 done
 
+# Take a new avahi-daemon.conf with our interface list in it (r143). avahi has no
+# drop-in directory, so .post-install writes allow-interfaces into avahi's own
+# file; apk then sees it as edited and leaves every later version beside it as
+# `.apk-new` (the Prague Q ran avahi 0.9 on an old file from 2026-10-15). The list
+# in use is carried over, hand-chosen or ours; the replaced file is kept in the
+# state directory, since any other edit in it is not carried over. A file without a list is not ours to merge.
+av="${NQ_AVAHI_CONF:-/etc/avahi/avahi-daemon.conf}"
+av_old="${NQ_STATE_DIR:-/var/lib/nexusq}/avahi-daemon.conf.old"
+if [ -f "$av.apk-new" ] && av_list=$(grep '^allow-interfaces=' "$av" 2>/dev/null); then
+	if awk -v list="$av_list" '
+		/^allow-interfaces=/ { next }
+		{ print }
+		/^\[server\]/ && !done { print list; done = 1 }
+		END { exit !done }' "$av.apk-new" > "$av.merged" \
+		&& mkdir -p "${av_old%/*}" && cp -p "$av" "$av_old" \
+		&& chmod 0644 "$av.merged" && mv -f "$av.merged" "$av"; then
+		rm -f "$av.apk-new"
+		echo "nexusq: took the new $av with our $av_list; the old file is $av_old"
+		if [ -d "${NQ_SYSTEMD_RUN:-/run/systemd/system}" ]; then
+			systemctl try-restart avahi-daemon.service >/dev/null 2>&1 \
+				|| echo "nexusq: could not restart avahi-daemon" >&2
+		fi
+	else
+		rm -f "$av.merged"
+		echo "nexusq: could not merge $av.apk-new; avahi keeps its old file" >&2
+	fi
+fi
+
 # Put back files this transaction deleted that the apk database still lists
 # (r136). The upgrade of systemd-udevd 262 -> 263 deletes /usr/bin/udevadm on a
 # unit whose /bin is a link to usr/bin: apk removes 262's obsolete bin/udevadm
