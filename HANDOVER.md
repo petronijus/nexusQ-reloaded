@@ -29,8 +29,8 @@ full diag clean (`nq-captures/20261219-224956/`) except the CPU peaking at
 105-106 °C under load and throttling as it should, higher than the 92-96 °C of
 earlier captures, with a USB audio host streaming in at the time. Before, it ran
 its packages from 2026-12-17
-(device r141; full diag clean, `nq-captures/20261217-011352/`). Once it is out:
-close GitHub #11, and #9 pointing at Sendspin.
+(device r141; full diag clean, `nq-captures/20261217-011352/`).
+GitHub #9, #11, #14, #15 and #16 are closed (2026-12-20).
 
 - [ ] **Prague Q:** play one 44.1 kHz track from Roon without turning Roon off and
       on first (the r140 hold is verified with a test writer only).
