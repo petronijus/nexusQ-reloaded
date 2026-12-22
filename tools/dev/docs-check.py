@@ -395,16 +395,28 @@ class Repo:
         if not rels:
             return set()
         asked = {rel: self._through_symlink(rel) for rel in rels}
+        # A missing path is also asked with a trailing slash: a directory
+        # pattern (`target/`) matches only that form of a path that is not
+        # on disk, and build output a doc names is missing in a fresh clone.
+        # A symlink is asked as it is (git refuses `link/`).
+        queries = sorted(
+            {
+                q
+                for path in asked.values()
+                for q in (path, path + "/")
+                if q == path or not (self.root / path).is_symlink()
+            }
+        )
         out = git(
             self.root,
             "check-ignore",
             "--no-index",
             "--stdin",
             "-z",
-            stdin="\0".join(sorted(set(asked.values()))) + "\0",
+            stdin="\0".join(queries) + "\0",
             ok=(0, 1),
         )
-        hits = {p for p in out.split("\0") if p}
+        hits = {p.removesuffix("/") for p in out.split("\0") if p}
         return {rel for rel, path in asked.items() if path in hits}
 
     def _through_symlink(self, rel: str) -> str:
