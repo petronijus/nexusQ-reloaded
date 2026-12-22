@@ -8,6 +8,7 @@ check() {  # check <name> <got> <want>
     if [ "$2" = "$3" ]; then PASS=$((PASS+1)); echo "  PASS  $1"
     else FAIL=$((FAIL+1)); echo "  FAIL  $1: got '$2', want '$3'"; fi
 }
+mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }  # GNU and busybox, else BSD (macOS)
 new() {  # new <old file> <new file>: a fresh box, then the trigger
     d=$(mktemp -d); c=$d/avahi-daemon.conf
     printf '%b' "$1" > "$c"; [ -z "$2" ] || printf '%b' "$2" > "$c.apk-new"
@@ -27,7 +28,7 @@ check "no .apk-new left" "$(cd "$d" && echo *)" "avahi-daemon.conf out state"
 check "the replaced file is kept" "$(cat "$d/state/avahi-daemon.conf.old")" "$(printf '%b' "$OLD")"
 check "avahi is restarted" "$(cat "$d.bin/calls")" "try-restart avahi-daemon.service"
 check "the log names the kept copy" "$(grep -c 'avahi-daemon.conf.old' "$d/out")" 1
-check "world-readable" "$(stat -c %a "$c")" 644
+check "world-readable" "$(mode "$c")" 644
 rm -rf "$d" "$d.bin"
 
 echo "=== a hand-chosen list is carried over ==="
