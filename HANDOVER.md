@@ -65,10 +65,17 @@ System update on 2026-12-04 (systemd 263, wpa_supplicant 2.12.1; full diag
 clean, `nq-captures/20261204-123113/`). The cottage Q takes it next, the
 order in `PLAN.md`: the Prague Q first, never the cottage Q first.
 
-- [ ] **Cottage Q, before its System update:** run `nq-apk-restore --check`
+- [x] **Cottage Q, before its System update:** run `nq-apk-restore --check`
       and confirm `/usr/sbin -> bin` and `/sbin/init` as on the Prague Q
       (`docs/2026-12-02-udevadm-lost-in-the-bin-merge.md`). Its update brings
       systemd 263 and wpa_supplicant 2.12 at once; r137/r138 cover both.
+      Done 2026-12-23: updated to device r142 / control r83, rebooted by
+      itself, `nq-apk-restore --check` clean afterwards.
+- [ ] **`nq-apk-restore --trigger` is slow on a large update:** about 7 min of
+      CPU on the cottage Q (2026-12-23, 104 packages with files the old
+      database lists, 494 MiB of cached apks read), at the end of the
+      transaction, before apk writes its database. The job reports `stalled`
+      meanwhile, and a pre-r70 bridge's 600 s limit can kill apk there.
 - [ ] **Prague Q:** the direct cable (`eth-direct`, 10.42.0.2) on r138 is
       untested; plug a cable in once and confirm the profile comes up.
 - [ ] **USB OTG keyboard:** never plugged in. OTG adapter + keyboard once:
@@ -86,7 +93,7 @@ order in `PLAN.md`: the Prague Q first, never the cottage Q first.
 
 ## Cottage Q (needs someone on the cottage LAN)
 
-- [ ] Record its apk state for the OTA install gate:
+- [x] Record its apk state for the OTA install gate (done 2026-12-23):
       `scripts/capture-unit-apk-state.sh root@<its address> nexus-q-sumperak`
       (into the gitignored `private/units/`; the gate then simulates its own
       System update before every publish). Until then only the Prague Q and
