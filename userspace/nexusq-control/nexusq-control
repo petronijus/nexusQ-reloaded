@@ -1653,6 +1653,39 @@ class Pulse:
                 return parts[-1].strip()
         return ""
 
+    def bluetooth_volume_is_ours(self):
+        """Does PulseAudio leave a Bluetooth sender's volume alone? True only
+        when its running BlueZ module says avrcp_absolute_volume=0. Read from
+        the module, not from default.pa: a unit that has just been upgraded
+        still runs the PulseAudio it booted with."""
+        try:
+            r = _pactl("list", "short", "modules")
+        except Exception as e:  # noqa: BLE001 - never let pactl kill the bridge
+            log("pactl list modules failed:", e)
+            return False
+        if r.returncode != 0:
+            return False
+        return any(
+            "module-bluez5-discover" in ln and "avrcp_absolute_volume=0" in ln.split() for ln in r.stdout.splitlines()
+        )
+
+    def open_bluetooth_inputs(self):
+        """Hold every Bluetooth input at 100 %: the sender's level is the Q's
+        volume (BluetoothVolumeFollow), and PulseAudio restores an input to the
+        level it last had, which would be a second, invisible volume. Only when
+        the volume is ours: otherwise PulseAudio would send the 100 % to the
+        sender as its new level."""
+        if not self.bluetooth_volume_is_ours():
+            return
+        try:
+            r = _pactl("list", "short", "sources")
+            for ln in r.stdout.splitlines() if r.returncode == 0 else ():
+                cols = ln.split("\t")
+                if len(cols) >= 2 and cols[1].startswith("bluez_source.") and "a2dp" in cols[1]:
+                    _pactl("set-source-volume", cols[1], "100%")
+        except Exception as e:  # noqa: BLE001
+            log("pactl bluetooth input level failed:", e)
+
     def default_sink(self):
         try:
             r = _pactl("get-default-sink")
@@ -2585,6 +2618,131 @@ class AirPlayVolumeFollow:
             return None  # the sender is there already (it moved the Q)
         self.push(a)
         return a
+
+
+# --- Bluetooth: one volume with the sender -----------------------------------
+# A Bluetooth sender with AVRCP absolute volume (every phone, the XGIMI
+# projector) sends its audio unattenuated and its volume keys as a level,
+# 0..127, for the speaker to apply. PulseAudio applied it to the Bluetooth
+# INPUT, in series with the Q's own volume: the sender's 94 % and the Q's 11 %
+# multiplied, and the remote never moved the level the app and the knob show
+# (cottage Q, 2026-12-26). So PulseAudio is told to leave it alone
+# (avrcp_absolute_volume=0, device r144), the input stays at 100 %, and the
+# sender's level IS the Q's volume, both ways. nexusq-btagent holds the BlueZ
+# side: it reports the sender's level and writes ours back.
+BT_VOLUME_MAX = 127
+BT_VOLUME_SETTLE_S = 0.3
+# A sender names the level it remembers for this speaker as it connects. That
+# is a memory, not a key press: for this long after the first level of a
+# connection the Q answers with its own instead of jumping to it.
+BT_VOLUME_HOLD_S = 3.0
+
+
+def bt_level_for_percent(percent):
+    return round(max(0, min(100, percent)) * BT_VOLUME_MAX / 100)
+
+
+def percent_for_bt_level(level):
+    return round(max(0, min(BT_VOLUME_MAX, level)) * 100 / BT_VOLUME_MAX)
+
+
+class BluetoothVolumeFollow:
+    """The Q's volume and a Bluetooth sender's, kept the same (see above).
+
+    Injected, so it is testable without PulseAudio or BlueZ:
+      ready()        -> PulseAudio leaves the sender's volume to us
+      percent()      -> the Q's volume now, or None while unknown
+      apply(percent) -> set the Q's volume, as a front end would
+      push(level)    -> tell the sender (0..127)
+    Without ready() nothing is followed: PulseAudio then applies the level to
+    the input itself, and following it too would count it twice."""
+
+    def __init__(self, ready, percent, apply, push, settle_s=None, hold_s=None, clock=time.monotonic):
+        self.ready, self.percent, self.apply, self.push = ready, percent, apply, push
+        self.settle_s = BT_VOLUME_SETTLE_S if settle_s is None else settle_s
+        self.hold_s = BT_VOLUME_HOLD_S if hold_s is None else hold_s
+        self.clock = clock
+        self._lock = threading.Lock()
+        self._timer = None
+        self._on = False
+        self._holding = False
+        self._hold_until = None  # None while holding: no level named yet
+        self._sender = None  # the percent the sender is known to show
+
+    def connected(self, level=None):
+        on = self.ready()
+        with self._lock:
+            self._on = on
+            self._sender = None
+            self._holding = True
+            self._hold_until = None if level is None else self.clock() + self.hold_s
+        if not on:
+            log("bluetooth: PulseAudio still applies the sender's volume itself; not followed")
+        elif level is not None:
+            self._push_soon()
+        # else the sender's volume channel (AVRCP) is not up yet, and BlueZ
+        # would refuse the write: its first level is what gets the answer.
+
+    def disconnected(self):
+        with self._lock:
+            self._on = False
+            if self._timer is not None:
+                self._timer.cancel()
+                self._timer = None
+
+    def sender_level(self, level):
+        """The sender's level changed. Returns whether the Q took it."""
+        percent = percent_for_bt_level(level)
+        with self._lock:
+            if not self._on:
+                return False
+            if self._holding:
+                now = self.clock()
+                if self._hold_until is None:
+                    self._hold_until = now + self.hold_s
+                self._holding = now < self._hold_until
+            holding = self._holding
+            self._sender = percent
+        if holding:
+            self._push_soon()
+            return False
+        self.apply(percent)
+        return True
+
+    def volume_changed(self, percent, muted=False):
+        if muted:
+            return  # mute is the Q's; the sender's level stays
+        with self._lock:
+            if not self._on:
+                return
+        self._push_soon()
+
+    def _push_soon(self):
+        with self._lock:
+            if self._timer is not None:
+                self._timer.cancel()
+            self._timer = threading.Timer(self.settle_s, self.settled)
+            self._timer.daemon = True
+            self._timer.start()
+
+    def settled(self):
+        """The level has been still for settle_s: tell the sender, unless it is
+        there already -- it moved the Q, or it was told."""
+        percent = self.percent()
+        with self._lock:
+            self._timer = None
+            if not self._on or percent is None or percent == self._sender:
+                return None
+            self._sender = percent
+        level = bt_level_for_percent(percent)
+        try:
+            self.push(level)
+        except Err as e:
+            log("bluetooth: could not tell the sender the volume:", e)
+            with self._lock:
+                self._sender = None  # so the next change tries again
+            return None
+        return level
 
 
 def _airplay_sender_volume():
@@ -5772,6 +5930,12 @@ class Bridge:
             sender_volume=_airplay_sender_volume,
             push=_airplay_push_volume,
         )
+        self.bt_volume = BluetoothVolumeFollow(
+            ready=self.pulse.bluetooth_volume_is_ours,
+            percent=lambda: self.state["volume"],
+            apply=self._bt_apply_volume,
+            push=lambda level: btagent_call({"m": "setPeerVolume", "level": level}, timeout=5),
+        )
         #: zone name -> {field: value}, fed by nexusq-mqtt from the Core's
         #: extension. Only ever READ for the zone that is playing to us.
         self.roon = {}
@@ -6197,6 +6361,7 @@ class Bridge:
                 log(f"volume: the sink went {was}% -> {vol}% ({self.state['output']}) without a bridge command")
             self.broadcast("volumeChanged", {"volume": vol, "muted": muted})
             self.airplay_volume.volume_changed(vol, muted)
+            self.bt_volume.volume_changed(vol, muted)
         return moved
 
     # --- client registry / broadcast ------------------------------------
@@ -6612,6 +6777,7 @@ class Bridge:
         # will not tell an AirPlay sender; this path has to.
         if method in ("setVolume", "adjustVolume"):
             self.airplay_volume.volume_changed(vol, muted)
+            self.bt_volume.volume_changed(vol, muted)
         return {"volume": vol, "muted": muted}, [("volumeChanged", {"volume": vol, "muted": muted})]
 
     def _list_outputs(self):
@@ -6732,6 +6898,8 @@ class Bridge:
         # statement of the Q's volume, and null is not one.
         if vol_out is not None:
             events.append(("volumeChanged", {"volume": vol_out, "muted": muted_out}))
+            # each output has its own level: a Bluetooth sender shows this one now
+            self.bt_volume.volume_changed(vol_out, muted_out)
         return {"output": oid}, events
 
     # --- transport routing (PROTOCOL §5) --------------------------------
@@ -6804,6 +6972,37 @@ class Bridge:
                 self.state["nowPlaying"] = np
             events.append(("nowPlayingChanged", np))
         return (result if isinstance(result, dict) else {}), events
+
+    def _bt_apply_volume(self, percent):
+        """A Bluetooth sender's volume key: the same as the app's slider."""
+        try:
+            _, events = self._volume_cmd("setVolume", {"volume": percent})
+        except Err as e:
+            log("bluetooth: volume not applied:", e)
+            return
+        for event, data in events:
+            self.broadcast(event, data)
+
+    def on_bt_volume(self, obj):
+        """nexusq-btagent: a sender connected, left, or moved its volume."""
+        event, level = obj.get("event"), obj.get("level")
+        if event == "connected":
+            self.bt_volume.connected(level)
+        elif event == "disconnected":
+            self.bt_volume.disconnected()
+        elif event == "changed" and isinstance(level, int):
+            self.bt_volume.sender_level(level)
+
+    def bt_volume_resync(self):
+        """This bridge (or PulseAudio) started with a sender already connected:
+        its "connected" went to the bridge before this one."""
+        self.pulse.open_bluetooth_inputs()
+        try:
+            r = btagent_call({"m": "peerVolume"}, timeout=5)
+        except Err:
+            return  # btagent is not up; it reports the stream when it is
+        if r.get("connected"):
+            self.bt_volume.connected(r.get("level"))
 
     def on_pa_card_new(self, index):
         """PulseAudio created card `index`. A Bluetooth one is a phone that
@@ -6944,6 +7143,9 @@ class Bridge:
         kind = obj.get("kind", "")
         if kind == "roon":
             self.on_roon(str(obj.get("topic", "")), str(obj.get("value", "")))
+            return
+        if kind == "bt_volume":
+            self.on_bt_volume(obj)
             return
         if kind == "session_connected":
             # A Spotify client made the Q its active device.
@@ -7334,8 +7536,16 @@ def pa_event_batches(fd, settle_s=PA_EVENT_SETTLE_S, max_age_s=PA_EVENT_MAX_AGE_
 def pa_batch_kinds(lines):
     """What a batch of `pactl subscribe` lines asks for, each kind once:
     {"cards": [new card indexes], "sink_input": bool, "server": bool,
-    "sink": bool, "sinks_changed": bool (a sink was added or removed)}."""
-    kinds = {"cards": [], "sink_input": False, "server": False, "sink": False, "sinks_changed": False}
+    "sink": bool, "sinks_changed": bool (a sink was added or removed),
+    "source_new": bool}."""
+    kinds = {
+        "cards": [],
+        "sink_input": False,
+        "server": False,
+        "sink": False,
+        "sinks_changed": False,
+        "source_new": False,
+    }
     for line in lines:
         m = re.search(r"'new' on card #(\d+)", line)
         if m:
@@ -7344,6 +7554,8 @@ def pa_batch_kinds(lines):
             kinds["sink_input"] = True
         elif "on server" in line:
             kinds["server"] = True
+        elif "'new' on source #" in line:
+            kinds["source_new"] = True
         elif "on sink #" in line:
             kinds["sink"] = True
             if "'new'" in line or "'remove'" in line:
@@ -7359,6 +7571,8 @@ def pa_handle_batch(bridge, kinds):
             bridge.on_pa_card_new(card)
         except Exception as e:
             log("chime: card check failed:", e)
+    if kinds["source_new"]:
+        bridge.pulse.open_bluetooth_inputs()
     if kinds["sink_input"]:
         # AirPlay's play/pause lives here: shairport's sink-input corks and
         # uncorks with the sender. Free to watch -- this loop is already
@@ -7404,6 +7618,7 @@ def pa_watch_thread(bridge):
             bridge._reconcile_volume()
             bridge._reconcile_source()
             bridge._boot_output_late()
+            bridge.bt_volume_resync()
             for batch in pa_event_batches(proc.stdout.fileno()):
                 try:
                     pa_handle_batch(bridge, pa_batch_kinds(batch))

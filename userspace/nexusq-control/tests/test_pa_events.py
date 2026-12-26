@@ -67,7 +67,15 @@ class TestEventBatches(unittest.TestCase):
             ]
         )
         self.assertEqual(
-            kinds, {"cards": [2, 3], "sink_input": True, "server": True, "sink": True, "sinks_changed": False}
+            kinds,
+            {
+                "cards": [2, 3],
+                "sink_input": True,
+                "server": True,
+                "sink": True,
+                "sinks_changed": False,
+                "source_new": False,
+            },
         )
 
     def test_a_burst_of_sink_events_reads_the_sink_once(self):
@@ -86,6 +94,9 @@ class TestEventBatches(unittest.TestCase):
 
             # the late boot output (test_volume_reconcile.py): never pending here
             _boot_output_late = MOD.Bridge._boot_output_late
+
+            def bt_volume_resync(self):
+                pass
 
         class Proc:
             stdout = PipeStdout(["Event 'change' on sink #1"] * 12)

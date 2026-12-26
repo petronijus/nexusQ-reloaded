@@ -6,6 +6,18 @@ All notable changes to Nexus Q Reloaded. Format follows
 
 ## [Unreleased]
 
+### Fixed — a Bluetooth sender's volume keys move the Q's volume (device **r144**, `nexusq-control` **r84**, `nexusq-btagent` **r9**)
+
+- **One volume over Bluetooth, both ways.** A phone's or projector's volume was
+  applied to the Bluetooth input, in series with the Q's own and shown nowhere.
+  It now sets the Q's volume, and the app, the dome and Home Assistant move the
+  sender's. The level a sender remembers from last time is not taken on connect:
+  the Q keeps its own and the sender follows
+  (`docs/2026-12-26-bluetooth-one-volume.md`).
+- **The Q no longer reconnects to a sender as its source.** After a lost link it
+  could turn a projector, which is both, into its speaker, and the projector
+  then played its own sound itself.
+
 ### Fixed — small faults on first boot and in recovery (device **r143**, `nexusq-sgx` **1.17.4948957-r2**)
 
 - **The Wi-Fi watchdog's chip reset takes wlan0 down before it unloads

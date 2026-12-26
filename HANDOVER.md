@@ -98,6 +98,11 @@ order in `PLAN.md`: the Prague Q first, never the cottage Q first.
       (into the gitignored `private/units/`; the gate then simulates its own
       System update before every publish). Until then only the Prague Q and
       the newest image are checked.
+- [ ] **Bluetooth volume (r144) runs from files copied by hand** (2026-12-26:
+      `/usr/bin/nexusq-control`, `/usr/bin/nexusq-btagent`, `default.pa`,
+      `main.conf`; originals in `/root/before-bt-volume/`). Build device r144 /
+      control r84 / btagent r9, install them, run the full diag, then trash
+      that folder (`docs/2026-12-26-bluetooth-one-volume.md`).
 - [ ] Kernel: `uname -r`; if it is older than r34, first the System update
       (it brings `nexusq-kernel-ota` r12; check `apk info -v nexusq-kernel-ota`),
       THEN `nq-kernel-ota stage-latest && nq-kernel-ota try` with someone in

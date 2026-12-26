@@ -57,6 +57,9 @@ class FakePulse:
     def default_source(self):
         return self.source if self.up else None
 
+    def open_bluetooth_inputs(self):
+        pass  # its own tests: test_bt_volume.py
+
     def set_default_source(self, source):
         self.source_writes.append(source)
         self.source = source
@@ -87,6 +90,9 @@ class Bridge:
     def _reconcile_volume(self):
         self.volume_reconciles += 1
         return False
+
+    def bt_volume_resync(self):
+        pass
 
 
 def run_one_subscribe(b, lines=()):

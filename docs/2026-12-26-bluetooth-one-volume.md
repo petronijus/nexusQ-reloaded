@@ -1,0 +1,83 @@
+# 2026-12-26: one volume over Bluetooth
+
+## Symptom
+
+The cottage projector (XGIMI Horizon 20, Android 14) plays into the cottage Q
+over Bluetooth. Its remote changed the loudness, but not the Q's volume: the
+app, the dome and Home Assistant kept their number, and turning the dome left
+the projector showing its own.
+
+## Cause
+
+The projector uses AVRCP absolute volume: it sends the audio unattenuated and
+its volume as a level, 0..127, for the speaker to apply. PulseAudio 17
+(`module-bluez5-device`, `avrcp_absolute_volume=1` by default) applied that
+level to the Bluetooth **source**, in series with the sink. Measured: source
+94 %, sink 11 %. `docs/2026-09-27-one-volume.md` had taken the second stage out
+of Spotify and AirPlay; Bluetooth still had it.
+
+Nothing was wrong on the projector, and nothing runs there.
+
+## The fix (device r144, `nexusq-control` r84, `nexusq-btagent` r9)
+
+- **PulseAudio leaves the level alone:** the package trigger loads
+  `module-bluetooth-discover avrcp_absolute_volume=0` in `default.pa`. BlueZ
+  still offers absolute volume to the sender.
+- **`nexusq-btagent`** watches `MediaTransport1.Volume` of the stream into the Q
+  and writes it (`PeerVolume`). BlueZ signals a write of ours exactly like the
+  sender's key, so own writes are remembered until their signal returns.
+- **`nexusq-control`** keeps the two the same (`BluetoothVolumeFollow`): a key
+  press is a `setVolume`; a settled change from anywhere else goes to the sender.
+- **The input is held at 100 %.** PulseAudio restores a source to its last
+  level, which was a stale 11 % on the first try: 11 % of 11 %.
+
+### Rules that keep it safe
+
+- **The level a sender names on connect is a memory, not a command.** The first
+  level of a connection, and any within 3 s of it, is answered with the Q's own.
+  The projector remembered 94 % for a Q standing at 11 %.
+- **Nothing is followed unless the running module says
+  `avrcp_absolute_volume=0`.** On a PulseAudio that still applies the level,
+  opening the input would send 100 % to the sender, and following that would
+  put the amplifier at 100 %.
+- The Q's mute is not sent. A sender's mute key names no level (seen on the
+  projector: its own number went to 0, the level stayed), so the Q does not
+  show it.
+
+## The Q must not call a sender back as its source
+
+The same evening the link came up the wrong way round: PulseAudio had a
+`bluez_sink` for the projector, and the projector played its own sound itself.
+The projector is A2DP source and sink both. Its connection attempt on wake-up
+timed out (`LMP_RESPONSE_TIMEOUT`, 17:37:27), the Q called back five seconds
+later, the source profile was `Resource busy`, and the sink profile connected.
+
+BlueZ's default `[Policy] ReconnectUUIDs` contains Audio Sink (0000110b). The
+trigger now sets the list without it. The Q has no use for it: Bluetooth
+speakers are not one of its outputs.
+
+The collision itself could not be reproduced on purpose. What was verified is
+the ordinary reconnect, twice (below).
+
+## On the hardware (cottage Q + projector, 2026-12-26)
+
+Files copied by hand, not yet as packages.
+
+| Action | Projector | Q sink | Input |
+|---|---|---|---|
+| connected | 11 | 11 % | 100 % |
+| remote: up, up | 13 | 13 % | 100 % |
+| remote: down | 12 | 12 % | 100 % |
+| Q set to 11 % with `pactl` | 11 | 11 % | 100 % |
+| Bluetooth off/on, Q moved to 13 % meanwhile | 11 → 13 | 13 % | 100 % |
+
+Reconnect took about 4 s, in the right role. "Remote" was
+`input keyevent` over adb, which takes the same path as the remote's keys.
+
+**Never unload `module-bluez5-discover` in a running PulseAudio 17 and load it
+again:** it asserts (`dbus_connection_register_object_path`) and dumps core.
+Change `default.pa` and restart `pulseaudio.service`.
+
+## Not yet tried
+
+A phone as the sender, and audio playing while the volume moves.

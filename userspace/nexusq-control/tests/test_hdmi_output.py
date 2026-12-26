@@ -104,6 +104,7 @@ class Bridge:
         self.log = log if log is not None else []
         self.pulse = pulse or FakePulse(log=self.log)
         self.mixer = FakeMixer()
+        self.bt_volume = mock.Mock()
         self.state = {"output": "speaker", "volume": 40, "muted": False}
         self.sent = []
         # inert: persisting the volume has its own tests (test_settings_persist.py)

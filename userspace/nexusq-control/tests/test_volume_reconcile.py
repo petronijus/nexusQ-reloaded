@@ -73,6 +73,9 @@ class FakePulse:
     def set_default_source(self, source):
         pass
 
+    def bluetooth_volume_is_ours(self):
+        return False
+
     def module_index(self, module, needle):
         return None
 
@@ -128,6 +131,7 @@ class Bridge:
         self.pulse, self.mixer = pulse, mixer
         self.state = {"output": output, "volume": volume, "muted": muted}
         self.airplay_volume = FakeFollow()
+        self.bt_volume = FakeFollow()
         self.sent = []
         # inert: persisting the volume has its own tests (test_settings_persist.py)
         self.volumes = mock.Mock(settled=lambda oid: True, note=lambda *a: False, get=lambda oid: None)
@@ -148,6 +152,9 @@ class Bridge:
     _restore_volume = MOD.Bridge._restore_volume
     _first_volume = MOD.Bridge._first_volume
     _boot_available = MOD.Bridge._boot_available
+
+    def bt_volume_resync(self):
+        pass  # its own tests: test_bt_volume.py
 
     def _reconcile_source(self):
         return False  # the tap's source: test_tap_source.py
@@ -217,6 +224,7 @@ class TestReconcile(Patched):
         self.assertTrue(b._reconcile_volume())
         self.assertEqual(b.sent, [("volumeChanged", {"volume": 30, "muted": False})])
         self.assertEqual(b.airplay_volume.seen, [(30, False)])
+        self.assertEqual(b.bt_volume.seen, [(30, False)])
 
     def test_nothing_while_pulseaudio_is_down(self):
         pulse = FakePulse(up=False)

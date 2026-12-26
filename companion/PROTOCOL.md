@@ -131,6 +131,9 @@ first. So:
   shairport's MPRIS `SetVolume` → DACP, through the exact inverse of
   shairport's curve, so the sender's echo lands where the Q already is. Below
   10 % (the floor of the sender's 60 dB range) nothing is pushed.
+- during a **Bluetooth** connection the sender's volume (AVRCP absolute volume)
+  and the Q's are one, both ways: a volume key arrives here as `volumeChanged`,
+  and a settled change of the Q goes to the sender. On connect the Q's wins.
 - **Spotify** learns the Q's volume at its next play (librespot re-reads its
   mixer then). The app also sends its own slider value through the Spotify Web
   API on release (`PUT /me/player/volume`), while Spotify plays here.

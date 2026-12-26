@@ -139,6 +139,13 @@ Bluetooth stack.
 | `startScan` / `stopScan` / `scanResults` | scan self-stops (25 s, clamped 5–60) |
 | `pair` / `remove` / `connect` / `disconnect` | `pair` is **async** |
 | `listPaired` | |
+| `peerVolume` / `setPeerVolume {level}` | the AVRCP level (0..127) of the stream playing into the Q; `setPeerVolume` tells the sender ours (r9) |
+
+The other way, btagent reports that stream to the bridge's local socket
+(`/run/nexusq-control.sock`): `{"kind":"bt_volume","event":"connected"|"changed"|"disconnected","level":0..127|null}`.
+BlueZ signals our own write exactly like the sender's volume key, so `PeerVolume`
+keeps a write until its signal returns and reports only the sender's
+(`../../docs/2026-12-26-bluetooth-one-volume.md`).
 
 Errors use the LAN protocol's vocabulary directly (`not_found`, `pair_failed`,
 `unavailable`, `unknown_method`), so the bridge passes them straight through.

@@ -29,6 +29,22 @@ for dir in "$@"; do
 	dp="$dir/default.pa"
 	[ -f "$dp" ] || continue
 	sed -i 's/^load-module module-udev-detect$/load-module module-udev-detect tsched=0/' "$dp"
+	# A Bluetooth sender's volume is the Q's one volume (r144): nexusq-control
+	# keeps the two the same. PulseAudio would apply the sender's level to the
+	# Bluetooth input as well, a second volume in series that nothing shows.
+	# module-bluetooth-discover hands its arguments to module-bluez5-discover.
+	sed -i 's/^load-module module-bluetooth-discover$/load-module module-bluetooth-discover avrcp_absolute_volume=0/' "$dp"
+done
+
+# The Q is a loudspeaker: it never plays into someone else's (r144). BlueZ's
+# default reconnect list has Audio Sink in it, so after a lost link the Q called
+# back a projector that is both source and sink AS ITS SOURCE: the projector
+# became the Q's speaker and played its own sound itself (cottage Q,
+# 2026-12-26). The default list without 0000110b; a list someone set is kept.
+for dir in "$@"; do
+	bm="$dir/main.conf"
+	[ "${dir##*/}" = bluetooth ] && [ -f "$bm" ] || continue
+	grep -q '^ReconnectUUIDs' "$bm" || sed -i '/^\[Policy\]/a ReconnectUUIDs=00001112-0000-1000-8000-00805f9b34fb,0000111f-0000-1000-8000-00805f9b34fb,0000110a-0000-1000-8000-00805f9b34fb' "$bm"
 done
 
 # Stop the on-screen keyboard (onboard) autostarting. It SIGSEGVs in its native

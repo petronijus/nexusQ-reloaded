@@ -87,12 +87,18 @@ import json
 import os
 import socket
 import sys
+import time
 
 BLUEZ = "org.bluez"
 ADAPTER_PATH = "/org/bluez/hci0"
 ADAPTER_IFACE = "org.bluez.Adapter1"
 DEVICE_IFACE = "org.bluez.Device1"
 PROPS_IFACE = "org.freedesktop.DBus.Properties"
+OBJMGR_IFACE = "org.freedesktop.DBus.ObjectManager"
+TRANSPORT_IFACE = "org.bluez.MediaTransport1"
+# MediaTransport1.UUID names OUR end of the stream: Audio Sink = a peer plays
+# into the Q. (0000110a would be the Q playing into someone else's speaker.)
+A2DP_SINK_UUID = "0000110b-0000-1000-8000-00805f9b34fb"
 AGENT_PATH = "/org/nexusq/btagent"
 AGENT_CAPABILITY = "NoInputNoOutput"
 
@@ -111,6 +117,10 @@ SETUPD_CGROUP = os.environ.get("NEXUSQ_SETUPD_CGROUP", f"/sys/fs/cgroup/system.s
 #     {"m":"openWindow","secs":120}  ->  {"ok":true,"secs":120}
 # Root-only (0600): opening a pairing window is a privileged act.
 CONTROL_SOCK = os.environ.get("NEXUSQ_BTAGENT_SOCK", "/run/nexusq-btagent.sock")
+
+# The other direction: nexusq-control's local event socket, told when a sender
+# connects or moves its volume (PeerVolume).
+BRIDGE_SOCK = os.environ.get("NEXUSQ_HOOK_SOCK", "/run/nexusq-control.sock")
 
 # A discovery scan must self-stop: a permanently scanning radio hurts BT/WiFi
 # coexistence on this shared BCM4330 antenna, and WiFi is the app's own transport.
@@ -150,6 +160,78 @@ def led_send(line, sock_path=NEXUSQD_SOCK):
     except OSError as e:
         log("nexusqd send failed:", e)
         return False
+
+
+def hook_send(obj, sock_path=None):
+    """One event line to nexusq-control's local socket. Best effort: the bridge
+    asks for the current state itself when it starts (`peerVolume`)."""
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(1)
+            s.connect(sock_path or BRIDGE_SOCK)
+            s.sendall((json.dumps(obj) + "\n").encode())
+        return True
+    except OSError as e:
+        log("nexusq-control send failed:", e)
+        return False
+
+
+class PeerVolume:
+    """The AVRCP absolute volume (0..127) of the one stream playing into the Q.
+
+    The sender's volume keys arrive as a change of MediaTransport1.Volume, and
+    writing that property tells the sender the Q's level. BlueZ signals both the
+    same way, so a write of our own is remembered until its signal comes back:
+    taken for the sender's, it would go to the bridge as a key press.
+
+    `notify(event, level)`: "connected" (level may be None: the sender has not
+    named one yet), "changed", "disconnected"."""
+
+    # An own write whose signal has not come back by now never will.
+    ECHO_S = 2.0
+
+    def __init__(self, notify, clock=time.monotonic):
+        self.notify, self.clock = notify, clock
+        self.path = None
+        self.level = None
+        self._own = []  # (level, when) of our writes, oldest first
+
+    def added(self, path, uuid, level):
+        if str(uuid).lower() != A2DP_SINK_UUID:
+            return
+        self.path, self.level, self._own = str(path), level, []
+        self.notify("connected", level)
+
+    def removed(self, path):
+        if self.path is None or str(path) != self.path:
+            return
+        self.path, self.level, self._own = None, None, []
+        self.notify("disconnected", None)
+
+    def changed(self, path, level):
+        if self.path is None or str(path) != self.path:
+            return
+        now = self.clock()
+        self._own = [(v, t) for v, t in self._own if now - t < self.ECHO_S]
+        for i, (v, _) in enumerate(self._own):
+            if v == level:
+                del self._own[: i + 1]
+                return
+        if level == self.level:
+            return
+        self.level = level
+        self.notify("changed", level)
+
+    def write(self, level, put):
+        """Write `level` through `put(path, level)`; False if there is nothing
+        to write: no stream, or the sender is there already (BlueZ sends no
+        signal for a value it has, so an echo must not be waited for)."""
+        if self.path is None or level == self.level:
+            return False
+        put(self.path, level)
+        self.level = level
+        self._own.append((level, self.clock()))
+        return True
 
 
 def setupd_active(cgroup=None):
@@ -315,6 +397,9 @@ def _run():
             self.owns_led = False
             self.registered = False
             self._control_sock = None
+            self.peer = PeerVolume(
+                lambda event, level: hook_send({"kind": "bt_volume", "event": event, "level": level})
+            )
 
         def _bluez(self, path):
             """A proxy for a BlueZ object, built WITHOUT introspection.
@@ -462,8 +547,37 @@ def _run():
             if iface == ADAPTER_IFACE and ("Discoverable" in changed or "Pairable" in changed):
                 self.reconcile()
 
+        # --- the sender's volume (PeerVolume) -------------------------------
+        def _on_ifaces_added(self, path, ifaces):
+            t = ifaces.get(TRANSPORT_IFACE)
+            if t is not None:
+                level = t.get("Volume")
+                self.peer.added(path, t.get("UUID", ""), None if level is None else int(level))
+
+        def _on_ifaces_removed(self, path, ifaces):
+            if TRANSPORT_IFACE in ifaces:
+                self.peer.removed(path)
+
+        def _on_transport_props(self, iface, changed, invalidated, path=None):
+            if "Volume" in changed:
+                self.peer.changed(path, int(changed["Volume"]))
+
+        def _find_transport(self):
+            """Take a stream that was there before us (this daemon restarted)."""
+            try:
+                objs = dbus.Interface(self._bluez("/"), OBJMGR_IFACE).GetManagedObjects()
+            except dbus.DBusException:
+                return  # no bluetoothd yet: its InterfacesAdded will come
+            for path, ifaces in objs.items():
+                self._on_ifaces_added(path, ifaces)
+
+        def _put_volume(self, path, level):
+            self._set("Volume", dbus.UInt16(level), path=path, iface=TRANSPORT_IFACE)
+
         def _on_bluez_owner(self, name, old, new):
             if not new:
+                if self.peer.path is not None:
+                    self.peer.removed(self.peer.path)
                 log("bluetoothd went away; agent dropped")
                 self.registered = False
                 self.owns_led = False  # ring state is meaningless with no adapter
@@ -606,6 +720,11 @@ def _run():
                     return reply({"error": "unavailable", "message": str(e)})
             if m == "pair":
                 return self._pair_async(mac, reply)
+            if m == "peerVolume":
+                return reply({"connected": self.peer.path is not None, "level": self.peer.level})
+            if m == "setPeerVolume":
+                level = max(0, min(127, int(req.get("level", 0))))
+                return reply({"written": self.peer.write(level, self._put_volume)})
             return reply({"error": "unknown_method", "message": str(m)})
 
         def _stop_scan_once(self):
@@ -776,12 +895,25 @@ def _run():
                 path_keyword="path",
             )
             self.bus.add_signal_receiver(
+                self._on_transport_props,
+                dbus_interface=PROPS_IFACE,
+                signal_name="PropertiesChanged",
+                arg0=TRANSPORT_IFACE,
+                path_keyword="path",
+            )
+            for signal, handler in (
+                ("InterfacesAdded", self._on_ifaces_added),
+                ("InterfacesRemoved", self._on_ifaces_removed),
+            ):
+                self.bus.add_signal_receiver(handler, dbus_interface=OBJMGR_IFACE, signal_name=signal, bus_name=BLUEZ)
+            self.bus.add_signal_receiver(
                 self._on_bluez_owner, dbus_interface="org.freedesktop.DBus", signal_name="NameOwnerChanged", arg0=BLUEZ
             )
 
             self.register()
             self.arm_window_timeout()
             self.reconcile()
+            self._find_transport()
             self.start_control()
             # Backstop only: the signals above do the work; this covers a missed
             # signal, a late adapter, or a bluetoothd that outlives our agent.

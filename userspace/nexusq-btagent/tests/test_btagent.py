@@ -277,5 +277,91 @@ class TestBluezProxiesSkipIntrospection(unittest.TestCase):
         self.assertIn('signature="o"', self.src[i : i + 200])
 
 
+class TestPeerVolume(unittest.TestCase):
+    """The sender's level and our own writes come back as the same signal
+    (MediaTransport1.Volume); only the first may reach the bridge."""
+
+    PATH = "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF/sep1/fd0"
+
+    def setUp(self):
+        self.mod = load_daemon()
+        self.events, self.puts, self.t = [], [], 100.0
+        self.v = self.mod.PeerVolume(lambda e, lv: self.events.append((e, lv)), clock=lambda: self.t)
+
+    def connect(self, level=119):
+        self.v.added(self.PATH, self.mod.A2DP_SINK_UUID, level)
+        self.events.clear()
+
+    def write(self, level):
+        return self.v.write(level, lambda path, lv: self.puts.append((path, lv)))
+
+    def test_a_stream_into_the_q_is_reported(self):
+        self.v.added(self.PATH, self.mod.A2DP_SINK_UUID.upper(), None)
+        self.v.changed(self.PATH, 119)
+        self.v.removed(self.PATH)
+        self.assertEqual(self.events, [("connected", None), ("changed", 119), ("disconnected", None)])
+
+    def test_a_stream_out_of_the_q_is_not(self):
+        self.v.added(self.PATH, "0000110a-0000-1000-8000-00805f9b34fb", 119)
+        self.v.changed(self.PATH, 50)
+        self.assertEqual(self.events, [])
+        self.assertFalse(self.write(14))
+
+    def test_the_echo_of_our_write_is_swallowed(self):
+        self.connect()
+        self.assertTrue(self.write(14))
+        self.v.changed(self.PATH, 14)
+        self.assertEqual((self.puts, self.events), ([(self.PATH, 14)], []))
+
+    def test_two_quick_writes_have_two_echoes(self):
+        self.connect()
+        self.write(14)
+        self.write(20)
+        self.v.changed(self.PATH, 14)
+        self.v.changed(self.PATH, 20)
+        self.assertEqual(self.events, [])
+
+    def test_a_key_press_after_the_echo_is_reported(self):
+        self.connect()
+        self.write(14)
+        self.v.changed(self.PATH, 14)
+        self.v.changed(self.PATH, 15)
+        self.v.changed(self.PATH, 14)
+        self.assertEqual(self.events, [("changed", 15), ("changed", 14)])
+
+    def test_a_write_without_an_echo_does_not_swallow_a_key_press_for_ever(self):
+        self.connect()
+        self.write(14)
+        self.v.changed(self.PATH, 15)
+        self.t += self.mod.PeerVolume.ECHO_S
+        self.v.changed(self.PATH, 14)
+        self.assertEqual(self.events, [("changed", 15), ("changed", 14)])
+
+    def test_the_level_it_has_is_not_written(self):
+        self.connect(14)
+        self.assertFalse(self.write(14))
+        self.assertEqual(self.puts, [])
+
+    def test_a_failed_write_is_not_remembered(self):
+        self.connect()
+
+        def fail(path, level):
+            raise RuntimeError("bluez said no")
+
+        with self.assertRaises(RuntimeError):
+            self.v.write(14, fail)
+        self.assertTrue(self.write(14))
+
+    def test_another_transport_does_not_count(self):
+        self.connect()
+        self.v.changed("/other", 3)
+        self.v.removed("/other")
+        self.assertEqual(self.events, [])
+        self.assertEqual(self.v.path, self.PATH)
+
+    def test_a_missing_bridge_is_not_fatal(self):
+        self.assertFalse(self.mod.hook_send({"kind": "bt_volume"}, "/nonexistent/x.sock"))
+
+
 if __name__ == "__main__":
     unittest.main()

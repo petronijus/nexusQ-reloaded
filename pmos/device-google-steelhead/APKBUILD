@@ -3,7 +3,7 @@
 pkgname=device-google-steelhead
 pkgdesc="Google Nexus Q"
 pkgver=1.0
-pkgrel=143
+pkgrel=144
 url="https://postmarketos.org"
 license="MIT"
 arch="armv7"
@@ -92,7 +92,7 @@ install="$pkgname.post-install $pkgname.pre-upgrade $pkgname.post-upgrade"
 # r136: also on the directories a merged /usr aliases, where an upgrade can
 # delete a file through /bin -> usr/bin (nq-apk-restore puts it back; it is
 # Python, hence python3 in depends).
-triggers="$pkgname.trigger=/usr/share/pulseaudio/alsa-mixer/paths:/etc/pulse:/etc/xdg/lxqt-tablet/autostart:/usr/bin:/usr/sbin:/bin:/sbin:/lib:/usr/lib:/usr/lib/systemd"
+triggers="$pkgname.trigger=/usr/share/pulseaudio/alsa-mixer/paths:/etc/pulse:/etc/bluetooth:/etc/xdg/lxqt-tablet/autostart:/usr/bin:/usr/sbin:/bin:/sbin:/lib:/usr/lib:/usr/lib/systemd"
 subpackages="$pkgname-nonfree-firmware:nonfree_firmware"
 source="
 	deviceinfo

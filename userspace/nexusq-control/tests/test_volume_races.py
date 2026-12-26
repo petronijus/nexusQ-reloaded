@@ -170,6 +170,9 @@ class TestEventSlices(unittest.TestCase):
             # the late boot output (test_volume_reconcile.py): never pending here
             _boot_output_late = MOD.Bridge._boot_output_late
 
+            def bt_volume_resync(self):
+                pass
+
             def _reconcile_volume(self):
                 self.n += 1
                 seen.append(self.n)
