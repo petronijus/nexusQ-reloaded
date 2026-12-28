@@ -39,7 +39,7 @@ conversions. Nothing else on the Q knows them. Two things are built from it, in
 one package:
 
 - **`nexusq-volume`** (`get`, `set N`, `step ±N`, `table`): every read and write
-  by `nexusq-control`, the ring (`nq-vol`), librespot's start
+  by `nexusq-control`, the ring (`nexusqd`), librespot's start
   (`pulse_volume_percent`) and `nexusq-mqtt`'s fallback. Before, each of them
   parsed `pactl`'s percent itself.
 - **the `nexusq_vol` ALSA control**: librespot and shairport-sync.
@@ -67,8 +67,9 @@ curve.
   `levels`. It keeps writing `outputs` too: the store outlives the system slot,
   and an older bridge after a rollback would otherwise read 25 as PulseAudio's
   25 %, 15 dB too loud.
-- **A detent of the ring is 2 points** (1.2 dB), as much as the ring's own
-  overlay already moved.
+- **A detent of the ring is 2 points** (1.2 dB). `nexusqd` r29 runs the step
+  itself and its overlay draws the level the step answers with. Before, the
+  overlay counted detents from an invented 50 % and never learned the real level.
 - **A never-seen speaker starts at 55** instead of 30: the same loudness.
 - **librespot is restarted when the control is replaced**, once it is idle. It
   keeps the library loaded and would go on using the previous curve.

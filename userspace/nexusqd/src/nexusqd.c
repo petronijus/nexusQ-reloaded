@@ -16,6 +16,7 @@
 #include "music.h"
 #include "sdnotify.h"
 #include "brightfade.h"
+#include "volstep.h"
 #include <errno.h>
 #include <signal.h>
 #include <stdio.h>
@@ -31,10 +32,7 @@
 
 #define SOCK "/run/nexusqd.sock"
 #define THEMES_DIR "/etc/nexusqd/themes"
-#define VOL_STEP 2          /* master-volume % per rotary detent (the ring emits many events/turn) */
 #define MUTE_BLINK_S 0.5    /* mute-LED blink half-period for "update available" (CTL_MBLINK) */
-#define VOL_APPLY_S  0.05   /* min seconds between nq-vol applies — coalesces a detent's
-                             * event burst into one step and caps a fast turn's rate */
 
 /* AVR keepalive: the AVR firmware stops lighting the ring if the host stops
  * sending frame commits for too long. That happens once the idle screensaver
@@ -196,19 +194,19 @@ static void apply_mute_led(int muted) {
     int r, g, b; reaction_mute_led(muted, &r, &g, &b); avr_set_mute(r, g, b);
 }
 
-/* Apply a front-panel volume/mute action to PulseAudio via nq-vol, run in the
- * appliance user's session (uid 10000). Fire-and-forget: SIGCHLD is SIG_IGN, so
- * the child is auto-reaped and we never block the render loop. This makes the
- * touch ring work HEADLESS — nexusqd is always running, whereas the labwc keybind
- * that used to run nq-vol needs the desktop compositor (labwc), which only starts
- * with an HDMI display. arg is "up" | "down" | "mute". */
-static void nqvol_apply(const char *arg) {
+/* Toggle PulseAudio's mute via nq-vol, run in the appliance user's session (uid
+ * 10000). Fire-and-forget: SIGCHLD is SIG_IGN, so the child is auto-reaped and
+ * we never block the render loop. The mute key and the ring (volstep.h) work
+ * HEADLESS this way — nexusqd is always running, whereas the labwc keybind that
+ * used to do it needs the desktop compositor, which only starts with an HDMI
+ * display. */
+static void mute_toggle(void) {
     pid_t p = fork();
     if (p != 0) return;                     /* parent (or fork failed): carry on */
     int nul = open("/dev/null", O_RDWR);    /* detach stdio so pactl can't stall us */
     if (nul >= 0) { dup2(nul, 0); dup2(nul, 1); dup2(nul, 2); if (nul > 2) close(nul); }
     execlp("runuser", "runuser", "-u", "user", "--",
-           "env", "XDG_RUNTIME_DIR=/run/user/10000", "/usr/bin/nq-vol", arg,
+           "env", "XDG_RUNTIME_DIR=/run/user/10000", "/usr/bin/nq-vol", "mute",
            (char *)NULL);
     _exit(127);
 }
@@ -218,17 +216,17 @@ int main(void) {
     struct reaction rx = {0};
     struct screensaver ss; screensaver_init(&ss, start);
     struct manual_ctx manual = { { 0, 0, 0 }, 0, 0, 0.0, -1 };
-    int volume = 50;            /* virtual master volume for the reaction overlay (volume keys) */
+    int volume = -1;            /* the level the overlay last drew, -1 = none yet. Not the
+                                 * Q's volume: others move that too (see volstep.h) */
     int muted = 0;
     /* autonomous mute-LED blink (CTL_MBLINK): "software update available". The daemon
      * toggles the mute LED on/off every MUTE_BLINK_S; any real mute/volume action
      * clears it so the physical mute state always wins. */
     int mute_blink = 0, mute_blink_on = 0, mute_blink_rgb[3] = { 0, 0, 0 };
     double mute_blink_next = 0.0;
-    /* front-panel volume ring -> PulseAudio (via nq-vol). vol_dir holds the latest
-     * turn direction; the main loop applies it at most once per VOL_APPLY_S, which
-     * coalesces a detent's event burst and rate-limits a fast continuous turn. */
-    int vol_dir = 0; double vol_apply_next = 0.0;
+    /* front-panel volume ring -> the Q's volume; its answer drives the overlay */
+    struct volstep vs; volstep_init(&vs);
+    int vol_failed = 0;         /* the last step got no answer (logged once) */
     /* global ring brightness 0..255, scales the packed frame (companion
      * `brightness N [ms]` over the control socket, with an optional transition) */
     struct brightfade bright; brightfade_init(&bright, 255);
@@ -383,11 +381,12 @@ int main(void) {
             if (!mute_blink) apply_mute_led(muted);
         }
 
-        struct pollfd pfds[4]; int np = 0;
-        int ki = -1, ai = -1, pi = -1;
+        struct pollfd pfds[5]; int np = 0;
+        int ki = -1, ai = -1, pi = -1, vi = -1;
         if (keys.fd >= 0) { ki = np; pfds[np].fd = keys.fd; pfds[np].events = POLLIN; np++; }
         if (afd >= 0) { ai = np; pfds[np].fd = afd; pfds[np].events = POLLIN; np++; }
         if (sfd >= 0) { pi = np; pfds[np].fd = sfd; pfds[np].events = POLLIN; np++; }
+        if (vs.fd >= 0) { vi = np; pfds[np].fd = vs.fd; pfds[np].events = POLLIN; np++; }
         pfds[np].fd = srv; pfds[np].events = POLLIN; int srvi = np; np++;
         /* Frame cadence is chosen AFTER the event drains, just above the render
          * gate — never here. It is consumed only by the deadline advance
@@ -413,6 +412,9 @@ int main(void) {
          * the remainder is simply waited out. */
         double rem = next_frame - now_s();
         if (rem <= 0.0) { rem = 0.0; n_spin++; }
+        /* a turn waiting to be applied does not wait for an idle frame (up to 1 s) */
+        double vwait = volstep_wait(&vs, now_s());
+        if (vwait >= 0.0 && vwait < rem) rem = vwait;
         time_t rem_s = (time_t)rem;
         long rem_ns = (long)((rem - (double)rem_s) * 1e9);
         if (rem_ns < 0) rem_ns = 0;
@@ -432,8 +434,7 @@ int main(void) {
                 keywatch_lost(&keys, now_s());
             }
             struct keyev ev[64]; int n = r > 0 ? keys_decode(b, r, ev, 64) : 0;
-            /* physical interaction: leave idle cadence and render immediately
-             * (the volume overlay must appear at its full 16 ms cadence) */
+            /* physical interaction: leave idle cadence and render immediately */
             if (n > 0) { n_keys += (unsigned long)n; static_ticks = 0; next_frame = 0.0; }
             for (int i = 0; i < n; i++) {
                 if (!ev[i].down) continue;
@@ -442,14 +443,9 @@ int main(void) {
                 if (ev[i].code == KEY_MUTE) {
                     muted = !muted; apply_mute_led(muted);
                     if (!muted && mute_blink) { mute_blink_next = 0; mute_blink_on = 0; }   /* unmuted -> resume the update blink */
-                    nqvol_apply("mute");                    /* toggle the real PA mute */
+                    mute_toggle();                          /* toggle the real PA mute */
                 } else if (ev[i].code == KEY_VOLUMEUP || ev[i].code == KEY_VOLUMEDOWN) {
-                    volume += (ev[i].code == KEY_VOLUMEUP) ? VOL_STEP : -VOL_STEP;
-                    if (volume > 100) volume = 100;
-                    if (volume < 0) volume = 0;
-                    reaction_on_volume(&rx, volume, now); n_rearm++;   /* LED overlay */
-                    avr_set_mute(0, 0, 0);                  /* mute LED off during the volume overlay */
-                    vol_dir = (ev[i].code == KEY_VOLUMEUP) ? 1 : -1;  /* apply (debounced) below */
+                    volstep_turn(&vs, ev[i].code == KEY_VOLUMEUP);   /* applied below */
                 }
             }
         }
@@ -494,8 +490,8 @@ int main(void) {
                          * frame never changed, so nothing downstream saw a
                          * fault — it looked exactly like a healthy static ring.
                          *
-                         * The KEY path deliberately keeps re-arming on every
-                         * event, unchanged value or not: holding the detent at
+                         * The RING deliberately keeps re-arming on every step,
+                         * unchanged value or not: holding the detent at
                          * 0 or 100 is a person still turning the ring, and the
                          * overlay belongs on screen while they do. A command on
                          * a socket carries no such intent. */
@@ -654,6 +650,22 @@ int main(void) {
 
         double now = now_s();
 
+        /* front-panel volume ring: the step that finished says where the volume
+         * is now, and that is what the overlay draws. A turn without an answer
+         * (PulseAudio is down) moved nothing and shows nothing. */
+        int level = vi >= 0 && pfds[vi].revents ? volstep_read(&vs) : VOLSTEP_NONE;
+        if (volstep_tick(&vs, now) == VOLSTEP_FAILED) level = VOLSTEP_FAILED;
+        if (level >= 0) {
+            volume = level;
+            reaction_on_volume(&rx, volume, now); n_rearm++;
+            avr_set_mute(0, 0, 0);          /* mute LED off during the volume overlay */
+            static_ticks = 0; next_frame = 0.0;   /* at the overlay's 16 ms cadence, from now */
+            vol_failed = 0;
+        } else if (level == VOLSTEP_FAILED && !vol_failed) {
+            fprintf(stderr, "[nexusqd] the ring was turned, but the volume did not answer\n");
+            vol_failed = 1;
+        }
+
         /* autonomous mute-LED blink ("update available"): a PERSISTENT indicator that
          * survives everything on the ring (theme/colour change, music visualiser,
          * screensaver — none of which touch the mute LED). It is only SUPPRESSED while
@@ -667,16 +679,6 @@ int main(void) {
             if (mute_blink_on) avr_set_mute(mute_blink_rgb[0], mute_blink_rgb[1], mute_blink_rgb[2]);
             else               avr_set_mute(0, 0, 0);
             mute_blink_next = now + MUTE_BLINK_S;
-        }
-
-        /* front-panel volume ring -> PulseAudio, debounced: apply the pending turn
-         * direction at most once per VOL_APPLY_S. One nq-vol step per apply coalesces
-         * a detent's event burst; a held fast turn steps at ~1/VOL_APPLY_S. Makes the
-         * ring work with the desktop OFF (nexusqd is always up; labwc is not). */
-        if (vol_dir != 0 && now >= vol_apply_next) {
-            nqvol_apply(vol_dir > 0 ? "up" : "down");
-            vol_dir = 0;
-            vol_apply_next = now + VOL_APPLY_S;
         }
 
         /* drain captured PCM -> mono -> audiocap_feed, which cuts a segment every

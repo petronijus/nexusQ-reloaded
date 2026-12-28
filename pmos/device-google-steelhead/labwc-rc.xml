@@ -4,7 +4,7 @@
 
   The front-panel volume ring is now handled by NEXUSQD directly: it reads the
   "steelhead-avr-keys" evdev node and both shows the LED volume overlay AND
-  applies the real PulseAudio volume via /usr/bin/nq-vol. nexusqd is always
+  moves the real volume (nexusq-volume). nexusqd is always
   running, so the ring works with the desktop OFF (the normal appliance state,
   now that the default target is multi-user — see the default.target symlink in
   the APKBUILD; the desktop is on-demand via the app's setDesktop).

@@ -18,6 +18,17 @@ All notable changes to Nexus Q Reloaded. Format follows
   `nexusq-volume` command or the `nexusq_vol` ALSA control.
 - A detent of the ring is 2 points (1.2 dB); it was 3 (5 dB at 14 %).
 
+### Fixed — the ring's volume overlay shows the real volume (`nexusqd` **r29**, device **r146**)
+
+- **Turning the ring lights it to the level the Q is at.** It drew a number of its
+  own, which started at 50 % and only counted detents, whatever the app, Home
+  Assistant, a player or a remote had set. It now draws what the volume step
+  answers with.
+- **A fast turn loses no detents.** Steps ran side by side, and two that read the
+  same level made one. They run one at a time and catch up.
+- A turn that PulseAudio does not answer lights nothing, instead of a level that
+  was never set.
+
 ### Fixed — a Bluetooth sender's volume keys move the Q's volume (device **r144**, `nexusq-control` **r84**, `nexusq-btagent` **r9**)
 
 - **One volume over Bluetooth, both ways.** A phone's or projector's volume was
