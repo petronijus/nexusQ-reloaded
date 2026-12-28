@@ -61,7 +61,9 @@ the ordinary reconnect, twice (below).
 
 ## On the hardware (cottage Q + projector, 2026-12-26)
 
-Files copied by hand, not yet as packages.
+Measured on files copied by hand. The packages with the same code went onto the
+Prague Q (19:00, no Bluetooth sender there) and the cottage Q (23:30, with a
+reboot) the same day.
 
 | Action | Projector | Q sink | Input |
 |---|---|---|---|
@@ -78,6 +80,12 @@ Reconnect took about 4 s, in the right role. "Remote" was
 again:** it asserts (`dbus_connection_register_object_path`) and dumps core.
 Change `default.pa` and restart `pulseaudio.service`.
 
+**A PulseAudio restart by hand also drops the Roon and USB Audio inputs:** their
+services load the modules once, at their own start. Restart `roon.service`,
+`nexusq-uac2-in.service` and `nexusq-roon-idle.service` (user units) after it. An
+update does not need this, it ends in a reboot.
+
 ## Not yet tried
 
-A phone as the sender, and audio playing while the volume moves.
+A phone as the sender, audio playing while the volume moves, and the projector
+after the cottage Q's reboot.
