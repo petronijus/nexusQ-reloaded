@@ -12,18 +12,17 @@
  * `librespot --mixer alsa` and shairport-sync's `mixer_control_name` both move
  * the one PulseAudio volume, and neither player is patched.
  *
- * The scale. A player asks for dB. PulseAudio's software volume is cubic in
- * amplitude: amplitude = (v / PA_VOLUME_NORM)^3, i.e. dB = 60 log10(v / NORM).
- * The integer this control exposes is LINEAR IN AMPLITUDE:
+ * The scale. A player works in dB over the control's range. The integer this
+ * control exposes is LINEAR IN AMPLITUDE of the Q's own percent:
  *
- *     raw = RAW_MAX * (v / NORM)^3          v = NORM * cbrt(raw / RAW_MAX)
+ *     raw = RAW_MAX * (percent / 100)^3
  *
- * so the TLV is an exact SND_CTL_TLVT_DB_LINEAR (mute at 0, 0 dB at RAW_MAX)
- * and every dB a player asks for lands on the PulseAudio volume with that same
- * dB. RAW_MAX is 2^30, which keeps the smallest step at -180.6 dB. librespot
- * takes the control's range for its cubic mapping's floor, and a floor that
- * deep makes Spotify's percentage and the app's percentage the same number
- * (tests/test_player_mappings.c).
+ * so the TLV is an exact SND_CTL_TLVT_DB_LINEAR (mute at 0, 0 dB at RAW_MAX).
+ * RAW_MAX is 2^30, which keeps the smallest step at -180.6 dB. librespot takes
+ * the control's range for its cubic mapping's floor, and a floor that deep makes
+ * Spotify's percentage and the Q's percentage the same number
+ * (tests/test_player_mappings.c). How loud a percent is, is not decided here:
+ * the curve is nexusq_vol_curve.h, shared with the nexusq-volume command.
  *
  * Cost at idle: nothing. PulseAudio pushes sink changes; the plugin only
  * subscribes when a client asks for events, and never polls.

@@ -472,12 +472,15 @@ cp "$SRC/userspace/nexusq-setup/nexusq-setup.post-install"      "$NEXUSQWIZ_DIR/
 cp -L "$SRC/userspace/nexusq-setup/nexusq-setup.post-upgrade"   "$NEXUSQWIZ_DIR/"
 echo "  Installed: nexusq-setup (aport + wizard -> main/nexusq-setup)"
 
-# nexusq-alsa-vol: the `nexusq_vol` ALSA control plugin (C, armv7), staged flat.
+# nexusq-alsa-vol: the volume curve, nexusq-volume and the `nexusq_vol` ALSA
+# control plugin (C, armv7), staged flat.
 NEXUSQVOL_DIR="$PMAPORTS/main/nexusq-alsa-vol"
 mkdir -p "$NEXUSQVOL_DIR"
 cp "$SRC/pmos/nexusq-alsa-vol/APKBUILD"                     "$NEXUSQVOL_DIR/"
 cp "$SRC/userspace/nexusq-alsa-vol/ctl_nexusq_vol.c"        "$NEXUSQVOL_DIR/"
 cp "$SRC/userspace/nexusq-alsa-vol/nexusq_vol_scale.h"      "$NEXUSQVOL_DIR/"
+cp "$SRC/userspace/nexusq-alsa-vol/nexusq_vol_curve.h"      "$NEXUSQVOL_DIR/"
+cp "$SRC/userspace/nexusq-alsa-vol/nexusq-volume.c"         "$NEXUSQVOL_DIR/"
 cp "$SRC/userspace/nexusq-alsa-vol/Makefile"                "$NEXUSQVOL_DIR/"
 cp "$SRC/userspace/nexusq-alsa-vol/60-nexusq-vol.conf"      "$NEXUSQVOL_DIR/"
 echo "  Installed: nexusq-alsa-vol (aport + C source -> main/nexusq-alsa-vol)"

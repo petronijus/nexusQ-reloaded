@@ -6,6 +6,18 @@ All notable changes to Nexus Q Reloaded. Format follows
 
 ## [Unreleased]
 
+### Changed — finer volume steps where a room listens (`nexusq-alsa-vol` **r2**, `nexusq-control` **r85**, `nexusq-mqtt` **r21**, device **r145**)
+
+- **The volume percent is spread evenly in dB**, 0.6 to 0.7 dB a point, instead of
+  PulseAudio's cubic scale with 2.5 dB a point at 10 %. The maximum is the same.
+  **The same number is now quieter:** the old 14 % is 25 %, the old 50 % is 75 %.
+  A saved volume is carried over at its loudness. Home Assistant automations that
+  set a fixed number need a new one.
+- **The curve is in one file** (`nexusq_vol_curve.h`). The app, the ring, Home
+  Assistant, Spotify, AirPlay and Bluetooth all go through it, by the new
+  `nexusq-volume` command or the `nexusq_vol` ALSA control.
+- A detent of the ring is 2 points (1.2 dB); it was 3 (5 dB at 14 %).
+
 ### Fixed — a Bluetooth sender's volume keys move the Q's volume (device **r144**, `nexusq-control` **r84**, `nexusq-btagent` **r9**)
 
 - **One volume over Bluetooth, both ways.** A phone's or projector's volume was

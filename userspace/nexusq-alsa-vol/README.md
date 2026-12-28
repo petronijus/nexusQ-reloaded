@@ -32,14 +32,18 @@ app / knob / Home Assistant ─────────────────�
 
 ## The scale
 
-PulseAudio's software volume is cubic in amplitude: dB = 60 log10(v / NORM).
-The control's integer is linear in amplitude,
+The Q's percent is not PulseAudio's. `nexusq_vol_curve.h` is the one place that
+says how loud a percent is (evenly spread in dB, `docs/2026-12-28-volume-curve.md`),
+and this package builds two things from it: this control, for the players, and
+**`nexusq-volume`**, for everything else (`get`, `set N`, `step ±N`, `table`).
+
+The control's integer is linear in amplitude of the Q's percent,
 
 ```
-raw = 2^30 · (v / NORM)^3        v = NORM · cbrt(raw / 2^30)
+raw = 2^30 · (percent / 100)^3
 ```
 
-so every dB a player asks for lands on the PulseAudio volume with that same dB
+so a player that works in dB lands on a percent, and the curve decides the level
 (`nexusq_vol_scale.h`). The smallest step is −180.6 dB. librespot reads the
 control's range for its cubic mapping (`--volume-ctrl cubic`, no
 `--volume-range`), and a floor that deep makes **Spotify's N % the app's N %**.
@@ -68,7 +72,7 @@ subscribes only when a client asks for events.
 ## Tests
 
 ```sh
-make test                          # the scale, on any host with libpulse headers
+make test                          # curve and scale, on any host with libpulse headers
 sh tests/run-integration.sh        # end to end in an Alpine container
 ```
 
@@ -77,7 +81,7 @@ and starts a real PulseAudio (null sink). `tests/test_player_mappings.c` then
 does what librespot 0.8.0 does, step for step (dB range probe, cubic mapping,
 millibel truncation, `set_playback_dB` with Floor) and checks:
 
-- Spotify N % → PulseAudio N % for every N;
+- Spotify N % → the Q's N % for every N;
 - reading back gives N %, and the re-set at every play changes nothing;
 - the knob's changes read back in dB;
 - a muted Q stays muted;

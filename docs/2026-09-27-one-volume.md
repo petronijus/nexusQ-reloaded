@@ -1,5 +1,9 @@
 # 2026-09-27: one volume
 
+> Since 2026-12-28 the percent everybody shares is the Q's own and not
+> PulseAudio's (`docs/2026-12-28-volume-curve.md`). Below, "the sink's N %" was
+> PulseAudio's.
+
 ## Why
 
 The Q had two volumes in series for Spotify and AirPlay

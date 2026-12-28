@@ -39,7 +39,7 @@ MOD = load_daemon()
 
 
 class SlowPactl:
-    """pactl that takes `delay` seconds and records overlap."""
+    """pactl and nexusq-volume that take `delay` seconds and record overlap."""
 
     def __init__(self, delay=0.1):
         self.delay = delay
@@ -61,7 +61,7 @@ class SlowPactl:
 class TestOneWriteAtATime(unittest.TestCase):
     def test_a_mute_in_a_drag_never_runs_beside_the_writer(self):
         pactl = SlowPactl(0.1)
-        with mock.patch.object(MOD, "_pactl", pactl):
+        with mock.patch.object(MOD, "_pactl", pactl), mock.patch.object(MOD, "_nq_volume", pactl):
             mx = MOD.Mixer()
             idle = threading.Event()
             mx.on_idle = idle.set
@@ -80,17 +80,17 @@ class TestOneWriteAtATime(unittest.TestCase):
         self.assertEqual(
             pactl.calls,
             [
-                ("set-sink-volume", "s", "10%"),
-                ("set-sink-volume", "s", "20%"),
+                ("set", "10", "s"),
+                ("set", "20", "s"),
                 ("set-sink-mute", "s", "1"),
-                ("set-sink-volume", "s", "30%"),  # asked for after the mute
+                ("set", "30", "s"),  # asked for after the mute
                 ("set-sink-mute", "s", "0"),
             ],
         )
 
     def test_a_direct_level_waits_for_the_writer(self):
         pactl = SlowPactl(0.1)
-        with mock.patch.object(MOD, "_pactl", pactl):
+        with mock.patch.object(MOD, "_pactl", pactl), mock.patch.object(MOD, "_nq_volume", pactl):
             mx = MOD.Mixer()
             direct = threading.Thread(target=mx.set_volume, args=("s", 25), kwargs={"unmute": False})
             direct.start()  # e.g. the first-volume cap
@@ -101,7 +101,7 @@ class TestOneWriteAtATime(unittest.TestCase):
             while mx.busy() and time.monotonic() < deadline:
                 time.sleep(0.02)
         self.assertEqual(pactl.peak, 1)
-        self.assertEqual(pactl.calls, [("set-sink-volume", "s", "25%"), ("set-sink-volume", "s", "40%")])
+        self.assertEqual(pactl.calls, [("set", "25", "s"), ("set", "40", "s")])
 
 
 class StaleMixer:

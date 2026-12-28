@@ -28,12 +28,12 @@ fi
 readelf -W --dyn-syms libasound_module_ctl_nexusq_vol.so | grep -q ' _snd_ctl_nexusq_vol_open$' ||
 	{ echo "FAIL: _snd_ctl_nexusq_vol_open is not exported"; exit 1; }
 echo "plugin: PIC, entry point exported"
-make -s install PLUGINDIR=/usr/lib/alsa-lib
+make -s install PLUGINDIR=/usr/lib/alsa-lib BINDIR=/usr/bin
 # the definition as the package ships it
 install -Dm644 60-nexusq-vol.conf /etc/alsa/conf.d/60-nexusq-vol.conf
 # shellcheck disable=SC2046  # pkg-config's flags must split into words
-cc -O2 -Wall -Wextra -Werror -o /w/test_player_mappings tests/test_player_mappings.c \
-	$(pkg-config --cflags --libs alsa) -lm
+cc -O2 -Wall -Wextra -Werror -I. -o /w/test_player_mappings tests/test_player_mappings.c \
+	$(pkg-config --cflags --libs alsa libpulse) -lm
 
 # PulseAudio refuses to run as root outside system mode: a user, like the Q's.
 adduser -D -u 10000 t >/dev/null

@@ -4,14 +4,14 @@
 # MQTT discovery. See userspace/nexusq-mqtt/README.md.
 pkgname=nexusq-mqtt
 pkgver=0.1.0
-pkgrel=20
+pkgrel=21
 pkgdesc="Nexus Q MQTT health telemetry publisher (HA discovery + app feed)"
 url="https://github.com/petronijus/nexusQ-reloaded"
 arch="noarch"
 license="GPL-2.0-only"
 # python3: the daemon. iw: WiFi RSSI. alsa-utils: amixer (TAS5713 mixer while
 # USB audio owns the output). pulseaudio-utils: pactl (default-sink volume).
-depends="python3 iw alsa-utils pulseaudio-utils"
+depends="python3 iw alsa-utils pulseaudio-utils nexusq-alsa-vol"
 options="!check"
 # Staged flat next to this APKBUILD by docker-build.sh from userspace/nexusq-mqtt/.
 source="

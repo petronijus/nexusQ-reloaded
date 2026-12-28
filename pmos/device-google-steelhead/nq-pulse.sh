@@ -19,10 +19,10 @@ wait_for_pulse() {
 	return 1
 }
 
-# pulse_volume_percent: the default sink's volume in whole percent -- the
+# pulse_volume_percent: the default sink's volume in the Q's own percent -- the
 # loudest channel, as the nexusq_vol control reads it -- or nothing (status 1)
-# when PulseAudio cannot say. The mute flag is not part of it.
+# when PulseAudio cannot say. The mute flag is not part of it. Not pactl's
+# percent, which is another scale (nexusq_vol_curve.h).
 pulse_volume_percent() {
-	pactl get-sink-volume @DEFAULT_SINK@ 2>/dev/null |
-		grep -o '[0-9][0-9]*%' | tr -d '%' | sort -n | tail -n 1 | grep .
+	nexusq-volume get 2>/dev/null | cut -d' ' -f1 | grep -x '[0-9][0-9]*'
 }

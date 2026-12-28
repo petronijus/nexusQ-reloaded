@@ -1,12 +1,16 @@
-# ALSA control plugin `nexusq_vol`: the Nexus Q's one volume (the PulseAudio
-# default sink) as a mixer control WITH a dB scale, so librespot (`--mixer alsa`)
+# The Nexus Q's one volume, and its one volume curve (nexusq_vol_curve.h):
+# `nexusq-volume` reads and sets the PulseAudio sink in the Q's own percent for
+# nexusq-control, nexusq-mqtt, the ring and the launchers, and the ALSA control
+# plugin `nexusq_vol` does it for the players. The plugin shows the
+# default sink as a mixer control WITH a dB scale, so librespot (`--mixer alsa`)
 # and shairport-sync (`mixer_control_name`) drive PulseAudio's volume instead of
 # attenuating in software first. Source: userspace/nexusq-alsa-vol, staged flat
-# next to this APKBUILD by docker-build.sh. docs/2026-09-27-one-volume.md.
+# next to this APKBUILD by docker-build.sh. docs/2026-09-27-one-volume.md,
+# docs/2026-12-28-volume-curve.md.
 pkgname=nexusq-alsa-vol
 pkgver=0.1.0
-pkgrel=1
-pkgdesc="Nexus Q: the PulseAudio default sink as an ALSA mixer control with a dB scale"
+pkgrel=2
+pkgdesc="Nexus Q: the one volume and its curve (nexusq-volume, ALSA control nexusq_vol)"
 url="https://github.com/petronijus/nexusQ-reloaded"
 arch="armv7"
 license="GPL-2.0-only"
@@ -16,6 +20,8 @@ options="!check"   # the host/container tests are tests/run-integration.sh
 source="
 	ctl_nexusq_vol.c
 	nexusq_vol_scale.h
+	nexusq_vol_curve.h
+	nexusq-volume.c
 	Makefile
 	60-nexusq-vol.conf
 "
@@ -26,7 +32,7 @@ build() {
 }
 
 package() {
-	make install DESTDIR="$pkgdir" PLUGINDIR=/usr/lib/alsa-lib
+	make install DESTDIR="$pkgdir" PLUGINDIR=/usr/lib/alsa-lib BINDIR=/usr/bin
 	install -Dm644 60-nexusq-vol.conf "$pkgdir"/etc/alsa/conf.d/60-nexusq-vol.conf
 }
 

@@ -587,9 +587,7 @@ def volume_from_control():
     """(volume_pct, muted) straight from the control bridge, or None if it is
     not answering — in which case read_volume() falls back to the mixer probes.
 
-    Verified against `pactl get-sink-volume` before this became the primary
-    source: both reported the same value, so the number Home Assistant plots did
-    not move when the source changed."""
+    The Q's own percent, as `nexusq-volume get` reads it (nexusq_vol_curve.h)."""
     try:
         with socket.create_connection((CONTROL_HOST, CONTROL_PORT), 2) as s:
             s.settimeout(3)
@@ -636,14 +634,9 @@ def read_volume():
         muted = ("[off]" in out) if ("[on]" in out or "[off]" in out) else None
         return vol, muted
     env = {**os.environ, "PULSE_SERVER": PULSE_SERVER, "PULSE_COOKIE": PULSE_COOKIE}
-    out = _run(["pactl", "get-sink-volume", "@DEFAULT_SINK@"], env=env)
-    m = re.search(r"(\d+)%", out)
-    vol = int(m.group(1)) if m else None
-    out = _run(["pactl", "get-sink-mute", "@DEFAULT_SINK@"], env=env)
-    muted = None
-    if "Mute:" in out:
-        muted = "yes" in out
-    return vol, muted
+    # the bridge's own reader, so the number is the Q's percent and not PulseAudio's
+    m = re.match(r"(\d+) (muted|unmuted)$", _run(["nexusq-volume", "get"], env=env).strip())
+    return (int(m.group(1)), m.group(2) == "muted") if m else (None, None)
 
 
 def read_services():

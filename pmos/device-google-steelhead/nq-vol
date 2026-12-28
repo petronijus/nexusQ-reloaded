@@ -6,14 +6,11 @@
 # SPDIF / HDMI) is currently selected — so it is one unified knob over every PA
 # input mixing there: Spotify / AirPlay / Roon AND USB Audio, which is now a PA
 # source via the snd-aloop hop (see nexusq-uac2-in) instead of the old exclusive
-# hardware-mixer path. `up` is capped at 100%: a raw `pactl +3%` runs past 100%
-# into digital over-amplification (observed 477%).
+# hardware-mixer path. A detent is two points of the Q's own percent, about
+# 1.2 dB anywhere on the scale (nexusq-volume, which stops at 0 and 100), and as
+# much as nexusqd's ring overlay moves (VOL_STEP).
 case "$1" in
-	up)
-		pactl set-sink-volume @DEFAULT_SINK@ +3%
-		V=$(pactl get-sink-volume @DEFAULT_SINK@ | grep -oE '[0-9]+%' | head -1 | tr -d %)
-		[ "${V:-0}" -gt 100 ] && pactl set-sink-volume @DEFAULT_SINK@ 100%
-		;;
-	down) pactl set-sink-volume @DEFAULT_SINK@ -3% ;;
-	mute) pactl set-sink-mute @DEFAULT_SINK@ toggle ;;
+	up) exec nexusq-volume step +2 >/dev/null ;;
+	down) exec nexusq-volume step -2 >/dev/null ;;
+	mute) exec pactl set-sink-mute @DEFAULT_SINK@ toggle ;;
 esac

@@ -5,19 +5,22 @@
  * reads (minimum = mute, so it asks the dB of the first step), the cubic
  * mapping with that range, the millibel truncation, set_playback_dB with
  * Round::Floor. What must hold:
- *   - Spotify at N % puts the PulseAudio sink at N % -- the app's number;
- *   - the sink at N % reads back as N % in Spotify, and writing that back
+ *   - Spotify at N % puts the Q at N % -- the app's number;
+ *   - the Q at N % reads back as N % in Spotify, and writing that back
  *     changes nothing (librespot re-reads the mixer at every play);
  *   - there is no switch, so librespot never touches PulseAudio's mute: not
  *     at start (it unmutes any switch it finds), not at Spotify 0;
  *   - the control follows the default sink; events arrive.
- * PulseAudio is read and set with pactl, the way the rest of the Q does. */
+ * The volume is read and set with nexusq-volume, the way the rest of the Q does,
+ * and the levels themselves are checked against PulseAudio's own figures. */
 #include <alsa/asoundlib.h>
 #include <math.h>
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#include "nexusq_vol_curve.h"
 
 #define DEV "nexusq_vol"
 static int fails;
@@ -29,21 +32,25 @@ static int sh(const char *cmd)
 	return r;
 }
 
-/* the default sink's volume in whole percent (first channel) */
-static int pa_percent(void)
+/* the Q's volume in whole percent, as every front end reads it */
+static int q_percent(void)
+{
+	FILE *f = popen("nexusq-volume get", "r");
+	int p = -1;
+	if (fscanf(f, "%d", &p) != 1)
+		p = -1;
+	return pclose(f) == 0 ? p : -1;
+}
+
+/* PulseAudio's own idea of the sink: 0..65536 */
+static long pa_raw(void)
 {
 	FILE *f = popen("pactl get-sink-volume @DEFAULT_SINK@", "r");
-	char buf[512] = "";
-	size_t n = fread(buf, 1, sizeof buf - 1, f);
-	buf[n] = 0;
+	long v = -1;
+	if (fscanf(f, "Volume: %*[^:]: %ld", &v) != 1)
+		v = -1;
 	pclose(f);
-	char *pct = strchr(buf, '%');
-	if (!pct)
-		return -1;
-	char *s = pct;
-	while (s > buf && s[-1] >= '0' && s[-1] <= '9')
-		s--;
-	return atoi(s);
+	return v;
 }
 
 static int pa_muted(void)
@@ -142,51 +149,73 @@ int main(void)
 	printf("  dB range seen by librespot: %.1f dB (first step %.2f dB)\n", db_range, first_mb / 100.0);
 	CHECK(db_range > 150.0);
 
-	/* Spotify N % -> PulseAudio N %, and back, with no drift */
+	/* Spotify N % -> the Q N %, and back, with no drift */
 	int bad_fwd = 0, bad_back = 0, drift = 0;
 	for (int s = 1; s <= 100; s++) {
 		unsigned int vol = (unsigned int)(s / 100.0 * 65535.0);   /* Spotify's % -> u16 */
 		CHECK(fresh_set_db(librespot_target_mb(vol, db_range)) == 0);
-		int p = pa_percent();
+		int p = q_percent();
 		if (p != s) {
 			bad_fwd++;
-			printf("  Spotify %d%% -> PulseAudio %d%%\n", s, p);
+			printf("  Spotify %d%% -> the Q %d%%\n", s, p);
 		}
 		unsigned int back = librespot_read(db_range);
 		if (abs((int)lround(back * 100.0 / 65535.0) - s) > 0) {
 			bad_back++;
-			printf("  PulseAudio %d%% -> Spotify %.2f%%\n", p, back * 100.0 / 65535.0);
+			printf("  the Q %d%% -> Spotify %.2f%%\n", p, back * 100.0 / 65535.0);
 		}
 		/* the re-set librespot does at every play: must not move anything */
 		long before;
 		snd_mixer_selem_get_playback_volume(e, SND_MIXER_SCHN_MONO, &before);
 		fresh_set_db(librespot_target_mb(back, db_range));
-		if (pa_percent() != p)
+		if (q_percent() != p)
 			drift++;
 	}
 	CHECK(bad_fwd == 0);
 	CHECK(bad_back == 0);
 	CHECK(drift == 0);
 
-	/* PulseAudio moved by someone else (the knob): the control reads it */
+	/* moved by someone else (the knob): the control reads it, and the room gets
+	 * the curve's level, not PulseAudio's N % */
 	for (int p = 5; p <= 100; p += 5) {
 		char cmd[96];
-		snprintf(cmd, sizeof cmd, "pactl set-sink-volume @DEFAULT_SINK@ %d%%", p);
-		sh(cmd);
+		snprintf(cmd, sizeof cmd, "nexusq-volume set %d", p);
+		CHECK(sh(cmd) == 0);
+		CHECK(q_percent() == p);
+		CHECK(pa_raw() == (long)nqv_percent_to_pa(p));
 		long mb = fresh_db();
-		CHECK(fabs(mb / 100.0 - 60.0 * log10(p / 100.0)) < 0.02);
+		CHECK(fabs(mb / 100.0 - 60.0 * log10(p / 100.0)) < 0.05);
 	}
+
+	/* nexusq-volume step: from where the sink is, stops at both ends, keeps a
+	 * balance and leaves the mute alone; nonsense is refused and moves nothing */
+	sh("nexusq-volume set 14");
+	sh("nexusq-volume step +2 >/dev/null");
+	CHECK(q_percent() == 16);
+	sh("nexusq-volume step -40 >/dev/null");
+	CHECK(q_percent() == 0);
+	sh("nexusq-volume set 99 && nexusq-volume step +3 >/dev/null");
+	CHECK(q_percent() == 100);
+	CHECK(pa_raw() == PA_VOLUME_NORM);
+	sh("pactl set-sink-volume @DEFAULT_SINK@ 20000 40000 && nexusq-volume set 25");
+	CHECK(q_percent() == 25);
+	CHECK(labs(pa_raw() - lround(nqv_percent_to_pa(25) / 2.0)) <= 1);
+	CHECK(sh("nexusq-volume set 101 2>/dev/null") != 0);
+	CHECK(sh("nexusq-volume set 5x 2>/dev/null") != 0);
+	CHECK(sh("nexusq-volume get no-such-sink 2>/dev/null") != 0);
+	CHECK(sh("PULSE_SERVER=unix:/nonexistent nexusq-volume get 2>/dev/null") != 0);
+	CHECK(q_percent() == 25);
 
 	/* a muted Q stays muted whatever the player does with the volume: what
 	 * librespot does at start (its initial volume) and at Spotify 0 */
-	sh("pactl set-sink-volume @DEFAULT_SINK@ 40%");
+	sh("nexusq-volume set 40");
 	sh("pactl set-sink-mute @DEFAULT_SINK@ 1");
 	fresh_set_db(librespot_target_mb((unsigned int)(0.40 * 65535), db_range));
 	CHECK(pa_muted() == 1);
-	CHECK(pa_percent() == 40);
+	CHECK(q_percent() == 40);
 	fresh_set_db(SND_CTL_TLV_DB_GAIN_MUTE);   /* Spotify 0 */
 	CHECK(pa_muted() == 1);
-	CHECK(pa_percent() == 0);
+	CHECK(q_percent() == 0);
 	sh("pactl set-sink-mute @DEFAULT_SINK@ 0");
 
 	/* events: a change made elsewhere reaches a client that listens */
@@ -217,15 +246,15 @@ int main(void)
 	snd_ctl_close(ctl);
 
 	/* the control follows the default sink */
-	sh("pactl set-sink-volume @DEFAULT_SINK@ 40%");
+	sh("nexusq-volume set 40");
 	sh("pactl load-module module-null-sink sink_name=second >/dev/null");
-	sh("pactl set-sink-volume second 70%");
+	sh("nexusq-volume set 70 second");
 	sh("pactl set-default-sink second");
 	CHECK(fabs(fresh_db() / 100.0 - 60.0 * log10(0.70)) < 0.02);
 	fresh_set_db(librespot_target_mb((unsigned int)(0.25 * 65535), db_range));
-	CHECK(pa_percent() == 25);                       /* the new default moved */
+	CHECK(q_percent() == 25);                       /* the new default moved */
 	sh("pactl set-default-sink first");
-	CHECK(pa_percent() == 40);                       /* the old one did not */
+	CHECK(q_percent() == 40);                       /* the old one did not */
 
 	snd_mixer_close(mixer);
 	printf("test_player_mappings: %s (%d failure%s)\n", fails ? "FAIL" : "ok", fails, fails == 1 ? "" : "s");

@@ -15,6 +15,7 @@ import importlib.util
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -283,6 +284,28 @@ class TestProcStale(unittest.TestCase):
         new = self.exe + ".new"
         shutil.copy(self.exe, new)
         os.rename(new, self.exe)
+        self.assertIs(self.stale(), True)
+
+    def test_a_process_on_a_replaced_volume_control_is_stale(self):
+        # librespot keeps the nexusq_vol library loaded: its own binary is
+        # current, but its slider would go on using the previous volume curve
+        lib = os.path.join(self.tmp, MOD.VOLUME_PLUGIN)
+        shutil.copy(self.exe, lib)
+        code = (
+            "import mmap, sys, time\n"
+            "f = open(sys.argv[1], 'rb'); m = mmap.mmap(f.fileno(), 0, prot=mmap.PROT_READ)\n"
+            "open('/proc/self/comm', 'w').write('librespot')\n"
+            "print('mapped', flush=True); time.sleep(30)\n"
+        )
+        proc = subprocess.Popen([sys.executable, "-c", code, lib], stdout=subprocess.PIPE, text=True)
+        self.addCleanup(proc.stdout.close)
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        self.assertEqual(proc.stdout.readline(), "mapped\n")
+        with open(os.path.join(self.cgroup, SPOT, "cgroup.procs"), "w") as f:
+            f.write(f"{proc.pid}\n")
+        self.assertIs(self.stale(), False)
+        os.rename(shutil.copy(self.exe, lib + ".new"), lib)
         self.assertIs(self.stale(), True)
 
     def test_a_unit_that_is_not_running_is_none(self):

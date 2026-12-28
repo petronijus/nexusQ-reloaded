@@ -8,7 +8,7 @@
 #
 # pulse_volume_percent: librespot-nexusq passes it as --initial-volume. Without
 # it librespot 0.8.0 sets its mixer -- since r117 the Q's one volume -- to 50 %
-# at every start. `pactl` is a stub on PATH.
+# at every start. `pactl` and `nexusq-volume` are stubs on PATH.
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
@@ -20,9 +20,9 @@ stub() {  # stub <refusals before it answers>
     printf '#!/bin/sh\nn=$(cat %s/n); echo $((n+1)) > %s/n\n[ "$n" -ge %s ] && exit 0\necho "Connection refused" >&2; exit 1\n' "$T" "$T" "$1" > "$T/pactl"
     chmod +x "$T/pactl"
 }
-volstub() {  # volstub <what get-sink-volume prints> [exit]
-    printf '#!/bin/sh\n[ "$1" = get-sink-volume ] || exit 1\nprintf "%%s\\n" "%s"\nexit %s\n' "$1" "${2:-0}" > "$T/pactl"
-    chmod +x "$T/pactl"
+volstub() {  # volstub <what `nexusq-volume get` prints> [exit]
+    printf '#!/bin/sh\n[ "$1" = get ] || exit 2\nprintf "%%s\\n" "%s"\nexit %s\n' "$1" "${2:-0}" > "$T/nexusq-volume"
+    chmod +x "$T/nexusq-volume"
 }
 sleep() { :; }            # no real waiting in the test
 PATH="$T:$PATH"
@@ -36,20 +36,24 @@ stub 1000; wait_for_pulse 60; check $? 1 "never answers: gives up after its trie
 check "$(cat "$T/n")" 60 "  having asked exactly 60 times"
 
 echo "=== pulse_volume_percent ==="
-volstub 'Volume: front-left: 26214 /  40% / -23.88 dB,   front-right: 26214 /  40% / -23.88 dB'
-check "$(pulse_volume_percent)" 40 "stereo at 40 %"
-volstub 'Volume: front-left: 19661 /  30% / -31.37 dB,   front-right: 32768 /  50% / -18.06 dB'
-check "$(pulse_volume_percent)" 50 "a balance: the loudest channel, as the control reads it"
-volstub 'Volume: mono: 65536 / 100% / 0.00 dB'
-check "$(pulse_volume_percent)" 100 "mono at 100 %"
-volstub 'Volume: front-left: 78643 / 120% / 4.75 dB,   front-right: 78643 / 120% / 4.75 dB'
-check "$(pulse_volume_percent)" 120 "above 100 % is reported as is (the launcher caps it)"
-volstub 'Volume: front-left: 0 /   0% / -inf dB,   front-right: 0 /   0% / -inf dB'
+volstub '25 unmuted'
+check "$(pulse_volume_percent)" 25 "the Q's own percent, as nexusq-volume reads it"
+volstub '40 muted'
+check "$(pulse_volume_percent)" 40 "the mute is not part of it"
+volstub '0 unmuted'
 check "$(pulse_volume_percent)" 0 "silence is 0, not 'unknown'"
 volstub '' 1
 pulse_volume_percent >/dev/null; check $? 1 "PulseAudio cannot say: status 1, nothing printed"
 volstub 'Connection failure: Connection refused' 1
 check "$(pulse_volume_percent)" "" "  and no number made up from an error message"
+
+echo "=== nq-vol: the ring's detents ==="
+for c in nexusq-volume pactl; do
+    printf '#!/bin/sh\necho "%s $*" >> %s/calls\n' "$c" "$T" > "$T/$c"; chmod +x "$T/$c"
+done
+for a in up down mute; do sh "$HERE/../nq-vol" "$a"; done
+check "$(paste -sd, "$T/calls")" "nexusq-volume step +2,nexusq-volume step -2,pactl set-sink-mute @DEFAULT_SINK@ toggle" \
+    "a detent is a step on the Q's scale; mute is PulseAudio's"
 
 echo "=== the launchers use it ==="
 for f in roon-nexusq librespot-nexusq shairport-nexusq; do

@@ -357,6 +357,7 @@ say "=== 9. one volume: the players drive the PulseAudio sink (device r117) ==="
 # started with a fixed --initial-volume would reset the Q's volume at every
 # boot. docs/2026-09-27-one-volume.md.
 chk_has usr/lib/alsa-lib/libasound_module_ctl_nexusq_vol.so          "nexusq_vol ALSA control plugin"
+chk_has usr/bin/nexusq-volume                                       "nexusq-volume (every other volume read and write)"
 if grep -qs '^ctl\.nexusq_vol' "$MNT/etc/alsa/conf.d/60-nexusq-vol.conf"; then
     ok "ctl.nexusq_vol is defined for alsa-lib"
 else

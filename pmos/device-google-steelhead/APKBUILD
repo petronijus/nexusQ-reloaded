@@ -3,7 +3,7 @@
 pkgname=device-google-steelhead
 pkgdesc="Google Nexus Q"
 pkgver=1.0
-pkgrel=144
+pkgrel=145
 url="https://postmarketos.org"
 license="MIT"
 arch="armv7"
@@ -24,6 +24,8 @@ options="!check !archcheck !fhs !tracedeps"
 # slots, the switch is a 512-byte write to p7 "misc", and the choice is made by
 # an initramfs in the boot image; a boot image without it just mounts p13, which
 # is slot A (docs/2026-08-20-rescue-initramfs-and-ramdisk-address.md).
+# r145 needs nexusq-alsa-vol >= 0.1.0-r2 (nexusq-volume): the ring and librespot's
+# start read and set the volume through it (docs/2026-12-28-volume-curve.md).
 # r117 depends on nexusq-alsa-vol (the nexusq_vol ALSA control): librespot and
 # shairport-sync drive the PulseAudio sink through it -- one volume, no second
 # software stage in the players (docs/2026-09-27-one-volume.md).
@@ -317,7 +319,7 @@ package() {
 	install -Dm644 "$srcdir"/nq-hdmi-hold.service \
 		"$pkgdir"/etc/systemd/system/nq-hdmi-hold.service
 	# Front-panel volume ring -> real (PulseAudio) volume. nexusqd reads the AVR
-	# evdev node directly and applies the volume via the nq-vol pactl helper
+	# evdev node directly and applies the volume via the nq-vol helper
 	# (capped at 100%) — so the ring works with the desktop OFF (nexusqd r12+).
 	# nexusqd holds the node exclusively (EVIOCGRAB, nexusqd r27): the labwc
 	# audio keybinds were removed so they don't double nexusqd's apply, and

@@ -267,6 +267,87 @@ class TestOutputIsKept(_Boot):
         self.assertEqual(VMOD._output_load(), "spdif")
 
 
+# A stand-in for `nexusq-volume table`: rising, silence at 0, 65536 at 100, and
+# 25 % about as loud as PulseAudio's 14 %. The real curve is tested where it
+# lives (userspace/nexusq-alsa-vol/tests).
+TABLE = [0] + [round(65536 * 10 ** ((-66 + 66 * (p - 1) / 99) / 60)) for p in range(1, 101)]
+
+
+class TestVolumeScaleOfTheStore(unittest.TestCase):
+    """volume.json up to r84 holds PulseAudio's percent; now it is the Q's."""
+
+    def setUp(self):
+        self.mod = load_daemon()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = os.path.join(self.tmp.name, "volume.json")
+
+    def store(self, table=TABLE):
+        with mock.patch.object(self.mod, "volume_table", return_value=table):
+            st = self.mod.VolumeStore(path=self.path, delay=3600)
+            st._curve()
+        return st
+
+    def write(self, doc):
+        with open(self.path, "w") as f:
+            json.dump(doc, f)
+
+    def read(self):
+        with open(self.path) as f:
+            return json.load(f)
+
+    def test_an_old_level_keeps_its_loudness_not_its_number(self):
+        self.write({"outputs": {"speaker": {"volume": 14, "muted": True}, "spdif": {"volume": 100, "muted": False}}})
+        st = self.store()
+        level, muted = st.get("speaker")
+        self.assertTrue(muted)
+        self.assertNotEqual(level, 14)
+        self.assertAlmostEqual(TABLE[level] / 65536, 0.14, delta=0.002)
+        self.assertEqual(st.get("spdif"), (100, False))
+
+    def test_silence_stays_silence_and_only_silence(self):
+        self.assertEqual(self.mod.percent_from_cubic(0, TABLE), 0)
+        self.assertEqual(self.mod.percent_from_cubic(1, TABLE), 1)
+
+    def test_a_level_is_carried_over_once(self):
+        self.write({"outputs": {"speaker": {"volume": 14, "muted": False}}})
+        st = self.store()
+        level = st.get("speaker")
+        st.flush()
+        self.assertEqual(self.read()["levels"]["speaker"]["volume"], level[0])
+        self.assertEqual(self.store().get("speaker"), level)
+
+    def test_an_older_bridge_finds_the_same_loudness(self):
+        # a rollback: r84 reads "outputs" as PulseAudio's percent
+        st = self.store()
+        st.settle("speaker")
+        st.note("speaker", 25, False)
+        st.flush()
+        old = self.read()["outputs"]["speaker"]["volume"]
+        self.assertAlmostEqual(old / 100, TABLE[25] / 65536, delta=0.005)
+        # and what it then writes is carried over again
+        self.write({"outputs": {"speaker": {"volume": old, "muted": False}}})
+        self.assertAlmostEqual(self.store().get("speaker")[0], 25, delta=1)
+
+    def test_without_the_curve_an_old_level_is_not_guessed(self):
+        self.write({"outputs": {"speaker": {"volume": 14, "muted": False}}})
+        self.assertIsNone(self.store(table=None).get("speaker"))
+
+    def test_the_table_is_checked(self):
+        def answer(stdout, rc=0):
+            r = mock.Mock(returncode=rc, stdout=stdout, stderr="")
+            with mock.patch.object(self.mod, "_nq_volume", return_value=r):
+                return self.mod.volume_table()
+
+        good = "".join(f"{p} {v}\n" for p, v in enumerate(TABLE))
+        self.assertEqual(answer(good), TABLE)
+        self.assertIsNone(answer(good, rc=2))
+        self.assertIsNone(answer(good[: len(good) // 2]))
+        self.assertIsNone(answer("usage: ...\n"))
+        with mock.patch.object(self.mod, "_nq_volume", side_effect=FileNotFoundError):
+            self.assertIsNone(self.mod.volume_table())
+
+
 class TestVolumeIsKept(_Boot):
     def test_a_flash_gets_the_saved_volume_back(self):
         # the store says 23 % muted; the fresh sink says PulseAudio's default
@@ -283,7 +364,7 @@ class TestVolumeIsKept(_Boot):
         with mock.patch.object(VMOD, "BOOT_OUTPUT", "speaker"):
             b._boot_output(attempts=1, pause_s=0)
         cap = VMOD.FIRST_VOLUME["speaker"]
-        self.assertLess(cap, 50)
+        self.assertLess(cap, 60)  # -29 dB
         self.assertEqual(mixer.level, cap)
         self.assertEqual(b.state["volume"], cap)
         self.assertEqual(b.volumes.get("speaker"), (cap, False), "kept for the next flash")

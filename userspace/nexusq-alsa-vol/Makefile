@@ -1,7 +1,9 @@
-# The ALSA control plugin `nexusq_vol` (libasound_module_ctl_nexusq_vol.so).
+# The Nexus Q's volume: the ALSA control plugin `nexusq_vol`
+# (libasound_module_ctl_nexusq_vol.so) and the nexusq-volume command, both built
+# from the one curve in nexusq_vol_curve.h.
 #
-#   make            build the plugin
-#   make test       host test of the scale (tests/test_scale.c)
+#   make            build both
+#   make test       host test of the curve and the scale (tests/test_scale.c)
 #   make install DESTDIR=... PLUGINDIR=/usr/lib/alsa-lib
 #
 # The end-to-end test against a real PulseAudio and alsa-lib's simple mixer is
@@ -20,16 +22,23 @@ CFLAGS   ?= -O2 -g
 NQV_CFLAGS = -Wall -Wextra -Werror -std=gnu11 -fPIC -DPIC
 PKGS      = alsa libpulse
 PLUGINDIR ?= /usr/lib/alsa-lib
+BINDIR    ?= /usr/bin
 
 PLUGIN = libasound_module_ctl_nexusq_vol.so
+TOOL   = nexusq-volume
+SCALE  = nexusq_vol_scale.h nexusq_vol_curve.h
 
-all: $(PLUGIN)
+all: $(PLUGIN) $(TOOL)
 
-$(PLUGIN): ctl_nexusq_vol.c nexusq_vol_scale.h
+$(PLUGIN): ctl_nexusq_vol.c $(SCALE)
 	$(CC) $(CFLAGS) $(NQV_CFLAGS) -shared -o $@ ctl_nexusq_vol.c \
 		$$(pkg-config --cflags --libs $(PKGS)) -lm $(LDFLAGS)
 
-build/test_scale: tests/test_scale.c nexusq_vol_scale.h
+$(TOOL): nexusq-volume.c nexusq_vol_curve.h
+	$(CC) $(CFLAGS) -Wall -Wextra -Werror -std=gnu11 -o $@ nexusq-volume.c \
+		$$(pkg-config --cflags --libs libpulse) -lm $(LDFLAGS)
+
+build/test_scale: tests/test_scale.c $(SCALE)
 	@mkdir -p build
 	$(CC) -O2 -Wall -Wextra -Werror -I. -o $@ tests/test_scale.c \
 		$$(pkg-config --cflags --libs libpulse) -lm
@@ -37,10 +46,11 @@ build/test_scale: tests/test_scale.c nexusq_vol_scale.h
 test: build/test_scale
 	./build/test_scale
 
-install: $(PLUGIN)
+install: $(PLUGIN) $(TOOL)
 	install -Dm755 $(PLUGIN) $(DESTDIR)$(PLUGINDIR)/$(PLUGIN)
+	install -Dm755 $(TOOL) $(DESTDIR)$(BINDIR)/$(TOOL)
 
 clean:
-	rm -rf $(PLUGIN) build
+	rm -rf $(PLUGIN) $(TOOL) build
 
 .PHONY: all test install clean

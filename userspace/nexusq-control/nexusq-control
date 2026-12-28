@@ -8,7 +8,7 @@ it fans the work out to the device subsystems that already exist:
   - output selection     -> PulseAudio default sink  (pactl; PA is the audio hub
                             and every INPUT is a PA client, every OUTPUT a sink —
                             switching = set-default-sink + move all sink-inputs)
-  - volume / mute        -> the active output's PA sink  (pactl set-sink-volume/
+  - volume / mute        -> the active output's PA sink  (nexusq-volume, pactl
                             set-sink-mute; input-agnostic, follows the output)
   - LED theme / brightness -> nexusqd control socket  (/run/nexusqd.sock)
   - now-playing            -> librespot --onevent hook pushes metadata + volume
@@ -350,8 +350,55 @@ VOLUME_JUMP_LOG = 20
 # came out of a 25 W amplifier far too loud (GitHub issue #8). Its first level
 # is capped here. Only ever LOWERED, never raised, and only for the speaker:
 # the optical and HDMI outputs feed a receiver that has its own volume, and
-# PulseAudio's percent is cubic, so 30 % there would be -31 dB of attenuation.
-FIRST_VOLUME = {"speaker": int(os.environ.get("NEXUSQ_FIRST_VOLUME", "30"))}
+# 55 % there would be -32 dB of attenuation.
+FIRST_VOLUME = {"speaker": int(os.environ.get("NEXUSQ_FIRST_VOLUME", "55"))}
+
+
+# --- The Q's percent and PulseAudio's -------------------------------------
+# The bridge speaks the Q's own percent, which is not PulseAudio's: the curve
+# between them lives in ONE file (nexusq_vol_curve.h, package nexusq-alsa-vol),
+# and the `nexusq-volume` command built from it does every read and write
+# (docs/2026-12-28-volume-curve.md). The only thing the bridge needs the curve
+# itself for is volume.json, which bridges up to r84 wrote in PulseAudio's
+# percent -- so it asks the command for the table instead of keeping a copy.
+def _nq_volume(*args, timeout=4):
+    """Run nexusq-volume against the uid-10000 user PulseAudio."""
+    return subprocess.run(
+        ["nexusq-volume", *args],
+        env={**os.environ, "PULSE_SERVER": PULSE_SERVER, "PULSE_COOKIE": PULSE_COOKIE},
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
+
+
+def volume_table():
+    """[PulseAudio volume of 0 %, 1 %, ... 100 %], or None when the command
+    cannot say. Needs no PulseAudio."""
+    try:
+        r = _nq_volume("table")
+        rows = [tuple(map(int, line.split())) for line in r.stdout.splitlines()]
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        log("volume: no curve:", e)
+        return None
+    if r.returncode != 0 or [row[0] for row in rows] != list(range(101)):
+        log("volume: no curve: nexusq-volume table answered", r.returncode)
+        return None
+    return [row[1] for row in rows]
+
+
+def percent_from_cubic(cubic, table):
+    """PulseAudio's percent (volume.json up to r84) -> the Q's percent with the
+    nearest loudness. A level that was not silence does not become silence."""
+    if cubic <= 0:
+        return 0
+    want = 65536 * min(cubic, 100) / 100
+    return min(range(1, 101), key=lambda p: abs(math.log(table[p] / want)))
+
+
+def cubic_from_percent(percent, table):
+    """The other way, for the copy an older bridge can read."""
+    return round(table[max(0, min(100, percent))] * 100 / 65536)
 
 
 class VolumeStore:
@@ -359,6 +406,7 @@ class VolumeStore:
         self.path = path or VOLUME_CONF_PATH
         self.delay = delay
         self.lock = threading.Lock()
+        self.table = None  # the curve, asked for once and only when needed
         self.levels = self._load()
         # Outputs whose sink has been reconciled with the store since the
         # bridge started. Until then a change is NOT noted: the first reading
@@ -373,9 +421,29 @@ class VolumeStore:
                 raw = json.load(f)
         except (OSError, ValueError):
             return {}
-        outs = raw.get("outputs") if isinstance(raw, dict) else None
+        if not isinstance(raw, dict):
+            return {}
+        if isinstance(raw.get("levels"), dict):
+            return self._levels(raw["levels"])
+        # Written by a bridge up to r84: PulseAudio's percent. The same number
+        # on the Q's scale is another loudness, so it is carried over.
+        old = self._levels(raw.get("outputs"))
+        if not old or not self._curve():
+            return {}
+        levels = {oid: (percent_from_cubic(v, self.table), m) for oid, (v, m) in old.items()}
+        moves = ", ".join(f"{oid} {old[oid][0]}% -> {levels[oid][0]}%" for oid in old)
+        log("volume: levels carried over to the Q's scale:", moves)
+        return levels
+
+    def _curve(self):
+        if self.table is None:
+            self.table = volume_table()
+        return self.table
+
+    @staticmethod
+    def _levels(outs):
         levels = {}
-        for oid, v in (outs or {}).items():
+        for oid, v in (outs if isinstance(outs, dict) else {}).items():
             if (
                 oid in OUTPUT_BY_ID
                 and isinstance(v, dict)
@@ -416,9 +484,17 @@ class VolumeStore:
     def flush(self):
         with self.lock:
             self._timer = None
-            snap = {oid: {"volume": v, "muted": m} for oid, (v, m) in self.levels.items()}
+            levels = dict(self.levels)
+        doc = {"levels": {oid: {"volume": v, "muted": m} for oid, (v, m) in levels.items()}}
+        # The same levels as a bridge up to r84 reads them. The store outlives
+        # the system slot, and that bridge, after a rollback, would take 25 for
+        # PulseAudio's 25 %: 15 dB louder than what was saved.
+        if self._curve():
+            doc["outputs"] = {
+                oid: {"volume": cubic_from_percent(v, self.table), "muted": m} for oid, (v, m) in levels.items()
+            }
         try:
-            write_json_through(self.path, {"outputs": snap})
+            write_json_through(self.path, doc)
         except OSError as e:
             log("volume not persisted:", e)
 
@@ -1796,18 +1872,15 @@ class Pulse:
 
 
 class Mixer:
-    """Volume/mute on a *given PA sink* via pactl (0..100 + mute). The active
-    output's sink is passed in, so volume is input-agnostic and follows the output.
+    """Volume/mute on a *given PA sink*: the level in the Q's own percent through
+    nexusq-volume, the mute through pactl. The active output's sink is passed in,
+    so volume is input-agnostic and follows the output."""
 
-    NOTE: the TAS5713 class-D amp has a very hot/steep gain (app ~8% is already
-    deafening); a usable-range gain cap on the TAS5713 Master/Speaker control is a
-    known follow-up tuning — we apply a plain linear pactl percentage for now."""
-
-    _pct = re.compile(r"(\d{1,3})%")
+    _level = re.compile(r"^(\d{1,3}) (muted|unmuted)$")
 
     # Gap between two queued writes (set_volume_soon). A slider drag sends a
-    # setVolume per step, ~30 a second; each write is two pactl processes and
-    # each one's sink event cost two more in _reconcile_volume. On the Q's two
+    # setVolume per step, ~30 a second; each write is up to two processes and
+    # each one's sink event cost more in _reconcile_volume. On the Q's two
     # A9 cores that took all the CPU, and every player underran (Sendspin's
     # "Lost sync" clicks, measured 2026-12-12: 15 in a 4 s burst).
     WRITE_GAP_S = 0.05
@@ -1916,16 +1989,11 @@ class Mixer:
         if not sink:
             return None, None
         try:
-            rv = _pactl("get-sink-volume", sink)
-            rm = _pactl("get-sink-mute", sink)
-            vol = None
-            if rv.returncode == 0:
-                m = self._pct.search(rv.stdout)  # first %: the volume (dB has no %)
-                vol = int(m.group(1)) if m else None
-            muted = "yes" in rm.stdout.lower() if rm.returncode == 0 else False
-            return vol, muted
+            r = _nq_volume("get", sink)
+            m = self._level.match(r.stdout.strip()) if r.returncode == 0 else None
+            return (int(m.group(1)), m.group(2) == "muted") if m else (None, None)
         except Exception as e:  # noqa: BLE001 - never let a mixer hiccup kill the bridge
-            log("pactl get volume failed:", e)
+            log("get volume failed:", e)
             return None, None
 
     def set_volume(self, sink, pct, unmute=True):
@@ -1939,11 +2007,13 @@ class Mixer:
 
     def _write(self, sink, pct, unmute):
         try:
-            _pactl("set-sink-volume", sink, f"{pct}%")
+            r = _nq_volume("set", str(pct), sink)
+            if r.returncode != 0:
+                log("set volume failed:", r.stderr.strip())
             if unmute:
                 _pactl("set-sink-mute", sink, "0")
         except Exception as e:  # noqa: BLE001
-            log("pactl set volume failed:", e)
+            log("set volume failed:", e)
 
     def set_muted(self, sink, muted):
         if not sink:
@@ -2528,7 +2598,7 @@ class AirPlayTransport:
 # would move the Q a little. That mapping is shairport 5.1's "standard" profile
 # (vol2attn in common.c) over the top AIRPLAY_RANGE_CDB of the control -- the
 # `volume_range_db` in /etc/nexusq/shairport-sync.conf -- then the control's
-# dB, which is PulseAudio's: dB = 60 log10(percent / 100).
+# dB, which is 60 log10(percent / 100) of the Q's percent (nexusq_vol_scale.h).
 AIRPLAY_RANGE_CDB = 6000
 # Settle time before a push: a knob turn is a burst of sink changes, and the
 # sender's echo of an early value would otherwise land after a later one and
@@ -2934,6 +3004,7 @@ DIAG_EXE = {"spotify": "librespot", "airplay": "shairport-sync"}
 # makes (and the diagnostics mode does not) can tell that it is playing.
 STALE_SERVICES = DIAG_SERVICES + ("sendspin",)
 STALE_EXE = {**DIAG_EXE, "sendspin": "sendspin-cli"}
+VOLUME_PLUGIN = "libasound_module_ctl_nexusq_vol.so"
 
 
 def _proc_diag(unit, exe):
@@ -2969,7 +3040,9 @@ def _proc_stale(unit, exe):
     False, or None when it is not running (or its launcher has not exec'd `exe`
     yet). apk installs a new binary by renaming over the old one, so the old
     process keeps the old inode and /proc/<pid>/exe reads "<path> (deleted)":
-    read from the process, nothing has to be remembered across a bridge restart."""
+    read from the process, nothing has to be remembered across a bridge restart.
+    The volume control is a library librespot keeps loaded; a replaced one counts
+    too, or Spotify's slider would go on using the previous volume curve."""
     try:
         with open(f"{_USER_CGROUP}/{unit}/cgroup.procs") as f:
             pids = [ln.strip() for ln in f if ln.strip()]
@@ -2980,7 +3053,10 @@ def _proc_stale(unit, exe):
             with open(f"/proc/{pid}/comm") as f:
                 if f.read().strip() != exe:
                     continue
-            return os.readlink(f"/proc/{pid}/exe").endswith(" (deleted)")
+            if os.readlink(f"/proc/{pid}/exe").endswith(" (deleted)"):
+                return True
+            with open(f"/proc/{pid}/maps") as f:
+                return any(VOLUME_PLUGIN in ln and ln.rstrip().endswith(" (deleted)") for ln in f)
         except OSError:
             continue
     return None
@@ -7596,7 +7672,7 @@ def pa_handle_batch(bridge, kinds):
 
 def pa_watch_thread(bridge):
     """Watch PulseAudio for sink volume/mute changes made OUTSIDE the bridge — the
-    physical dome dial (nq-vol runs `pactl set-sink-volume`) and the LXQt panel
+    physical dome dial (nq-vol runs `nexusq-volume step`) and the LXQt panel
     applet both poke PA directly — and push them to app clients so the app slider
     tracks the knob. `pactl subscribe` fires 'change on sink' for volume, mute and
     run-state alike, so we re-read the active sink and broadcast only when the

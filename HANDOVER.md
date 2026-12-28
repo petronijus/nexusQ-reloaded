@@ -15,7 +15,7 @@ what was still open in them is below.
 
 | | Prague Q (`steelhead`, cable `nexusq.home.arpa` = 192.168.20.230) | Cottage Q (`nexus-q-sumperak`, cottage LAN only) |
 |---|---|---|
-| release | **v2.4.0** image (slot b, 2026-12-19) + device r144, control r84, btagent r9 by `apk add` 2026-12-26 (not rebooted since; full diag `nq-captures/20261226-190326/`); before it **v2.3.0**: device r139, control r80, mqtt r20 and kernel-ota r12 by `apk add` 2026-12-13 (the same builds the repo carries); before it v2.2.0 by a System update 2026-12-04 (device r138, control r76, systemd 263); before it v2.1.2 + its first OTA job (2026-11-15 23:00: 254 packages, apk-tools 3.0.9, systemd 262.2) with control r73, mqtt r18, rootfs-ab r7 by hand; device r133 and librespot 0.8.0-r100 by hand 2026-11-16 18:52 (full diag clean, `nq-captures/20261116-185433/`); device r134 by `apk add` 2026-11-22 14:23; rootfs slot B committed | device r144, control r84, btagent r9 by `apk add` 2026-12-26; before it r142 / r83 by a System update 2026-12-23; before it v2.1.2, upgraded 2026-11-14 from r117 (the upgrade the 600 s timeout cut, then finished by hand) |
+| release | **v2.4.0** image (slot b, 2026-12-19) + the volume curve (device r145, control r85, alsa-vol r2, mqtt r21) by `apk add` 2026-12-28 (full diag `nq-captures/20261228-102647/`); before it device r144, control r84, btagent r9 by `apk add` 2026-12-26 (not rebooted since; full diag `nq-captures/20261226-190326/`); before it **v2.3.0**: device r139, control r80, mqtt r20 and kernel-ota r12 by `apk add` 2026-12-13 (the same builds the repo carries); before it v2.2.0 by a System update 2026-12-04 (device r138, control r76, systemd 263); before it v2.1.2 + its first OTA job (2026-11-15 23:00: 254 packages, apk-tools 3.0.9, systemd 262.2) with control r73, mqtt r18, rootfs-ab r7 by hand; device r133 and librespot 0.8.0-r100 by hand 2026-11-16 18:52 (full diag clean, `nq-captures/20261116-185433/`); device r134 by `apk add` 2026-11-22 14:23; rootfs slot B committed | device r144, control r84, btagent r9 by `apk add` 2026-12-26; before it r142 / r83 by a System update 2026-12-23; before it v2.1.2, upgraded 2026-11-14 from r117 (the upgrade the 600 s timeout cut, then finished by hand) |
 | kernel | 6.18.48-r34 by `nq-kernel-ota` 2026-12-13 (eth0 keeps `f8:8f:ca:20:3e:97`; full diag clean, `nq-captures/20261213-223319/`) | 6.18.48-r17 (read 2026-12-26); wants r34 through `nq-kernel-ota` |
 | reach | cable (Kea reservation, Wi-Fi switched off in the app while it is in), USB gadget `172.16.43.1`, eth-direct `10.42.0.2` | only from the cottage LAN; the Tailscale hop wants a password not in 1Password |
 
@@ -98,12 +98,17 @@ order in `PLAN.md`: the Prague Q first, never the cottage Q first.
       (into the gitignored `private/units/`; the gate then simulates its own
       System update before every publish). Until then only the Prague Q and
       the newest image are checked.
+- [x] **Volume curve (r145) from packages** (2026-12-28 10:26): device r145,
+      control r85, alsa-vol r2, mqtt r21 by `apk add`, no reboot. The saved 14 %
+      became 25 % at the same level; every path but Bluetooth was tried on the
+      unit; full diag without a fault of theirs (`nq-captures/20261228-102851/`).
 - [x] **Bluetooth volume (r144) from packages** (2026-12-26 23:30): device r144,
       control r84, btagent r9 by `apk add`, rebooted (back in 51 s), full diag
       without a fault of theirs (`nq-captures/20261226-233344/`; its `gpu_clock`
       warning is the old kernel, below). The hand-made copies are in the trash.
-- [ ] **Bluetooth volume after that reboot:** the projector was off. The next
-      time it plays, check that remote and Q still move together.
+- [ ] **Bluetooth volume after that reboot, and on the new curve:** the projector
+      was off both times. The next time it plays, check that remote and Q still
+      move together, and whether a press (about 0.5 dB) is too small a step.
 - [ ] **`default.pa` and `main.conf` stay old on upgrades:** our trigger edits
       them, so apk leaves each new version as `.apk-new` (seen on this unit; the
       fault avahi's file had until r143). Merge them the same way.

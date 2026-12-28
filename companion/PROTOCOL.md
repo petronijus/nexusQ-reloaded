@@ -118,6 +118,12 @@ on comes back (the companion app waits at most 1.5 s; mute from events always
 applies). Clients send drag steps at most every ~100 ms, and the release at
 once.
 
+**The scale (control r85).** `volume` is the Q's own percent: 1 is -66 dB, 50 is
+-36 dB, 100 is 0 dB, evenly spread in dB between them, and 0 is silence. Until
+r84 it was PulseAudio's, which is cubic, so the same number was louder. A client
+shows and sends it as it is and never converts it
+(`docs/2026-12-28-volume-curve.md`).
+
 **One volume (device r117, control r54).** That sink volume is the Q's only
 volume. librespot and shairport-sync drive it through the `nexusq_vol` ALSA
 control (`userspace/nexusq-alsa-vol`) and no longer attenuate in software

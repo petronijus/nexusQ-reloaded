@@ -478,6 +478,25 @@ class TestRelativeCommandsNeverGuess(Patched):
         self.assertEqual(mixer.writes, [])
 
 
+class TestMixerReadsTheQsPercent(unittest.TestCase):
+    """The level is what nexusq-volume says, never pactl's percent."""
+
+    def get(self, stdout, rc=0):
+        run = mock.Mock(return_value=mock.Mock(returncode=rc, stdout=stdout, stderr=""))
+        with mock.patch.object(MOD, "_nq_volume", run), mock.patch.object(MOD, "_pactl", side_effect=AssertionError):
+            level = MOD.Mixer().get("sink")
+        run.assert_called_once_with("get", "sink")
+        return level
+
+    def test_level_and_mute_come_from_one_call(self):
+        self.assertEqual(self.get("25 unmuted\n"), (25, False))
+        self.assertEqual(self.get("100 muted\n"), (100, True))
+
+    def test_no_answer_is_unknown_not_a_number(self):
+        self.assertEqual(self.get("", rc=1), (None, None))
+        self.assertEqual(self.get("Connection refused\n"), (None, None))
+
+
 class TestQueuedWrites(unittest.TestCase):
     """The real Mixer's writer: a slider drag must not cost a pactl per step."""
 
@@ -495,15 +514,16 @@ class TestQueuedWrites(unittest.TestCase):
             self.calls.append(args)
             return mock.Mock(returncode=0, stdout="", stderr="")
 
-        p = mock.patch.object(MOD, "_pactl", pactl)
-        p.start()
-        self.addCleanup(p.stop)
+        for name in ("_pactl", "_nq_volume"):
+            p = mock.patch.object(MOD, name, pactl)
+            p.start()
+            self.addCleanup(p.stop)
         self.mixer = MOD.Mixer()
         self.idle = threading.Event()
         self.mixer.on_idle = self.idle.set
 
     def volumes(self):
-        return [a[2] for a in self.calls if a[0] == "set-sink-volume"]
+        return [a[1] for a in self.calls if a[0] == "set"]
 
     def test_a_drag_is_coalesced_to_the_newest_level(self):
         self.gate.clear()
@@ -514,7 +534,7 @@ class TestQueuedWrites(unittest.TestCase):
         self.assertTrue(self.idle.wait(5))
         written = self.volumes()
         self.assertLessEqual(len(written), 2)  # the first step, then the newest
-        self.assertEqual(written[-1], "39%")
+        self.assertEqual(written[-1], "39")
         self.assertFalse(self.mixer.busy())
 
     def test_queued_writes_unmute(self):
@@ -532,7 +552,7 @@ class TestQueuedWrites(unittest.TestCase):
         self.assertTrue(self.idle.wait(5))
         mutes = [a[2] for a in self.calls if a[0] == "set-sink-mute"]
         self.assertEqual(mutes[-1], "1")
-        self.assertEqual(self.volumes()[-1], "25%")
+        self.assertEqual(self.volumes()[-1], "25")
 
     def test_idle_is_told_when_a_flush_drains_the_queue(self):
         # the writer writes 20 and sleeps its gap; a mute's _flush takes 25
@@ -552,13 +572,13 @@ class TestQueuedWrites(unittest.TestCase):
     def test_no_writer_thread_writes_at_once(self):
         with mock.patch.object(MOD.threading.Thread, "start", side_effect=RuntimeError("can't start new thread")):
             self.mixer.set_volume_soon("sink", 33)
-        self.assertEqual(self.volumes(), ["33%"])
+        self.assertEqual(self.volumes(), ["33"])
         self.assertFalse(self.mixer.busy())  # the knob must still reconcile
 
     def test_a_known_unmuted_sink_is_not_unmuted_again(self):
         self.mixer.set_volume_soon("sink", 20, unmute=False)
         self.assertTrue(self.idle.wait(5))
-        self.assertEqual(self.calls, [("set-sink-volume", "sink", "20%")])
+        self.assertEqual(self.calls, [("set", "20", "sink")])
 
     def test_an_unmute_is_kept_when_its_level_is_replaced(self):
         self.gate.clear()
@@ -568,7 +588,7 @@ class TestQueuedWrites(unittest.TestCase):
         self.mixer.set_volume_soon("sink", 30, unmute=False)  # replaces 20 before it is written
         self.gate.set()
         self.assertTrue(self.idle.wait(5))
-        self.assertEqual(self.volumes(), ["10%", "30%"])
+        self.assertEqual(self.volumes(), ["10", "30"])
         self.assertIn(("set-sink-mute", "sink", "0"), self.calls)
 
     def test_reconcile_waits_for_the_queue(self):
