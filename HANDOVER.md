@@ -71,11 +71,16 @@ order in `PLAN.md`: the Prague Q first, never the cottage Q first.
       systemd 263 and wpa_supplicant 2.12 at once; r137/r138 cover both.
       Done 2026-12-23: updated to device r142 / control r83, rebooted by
       itself, `nq-apk-restore --check` clean afterwards.
-- [ ] **`nq-apk-restore --trigger` is slow on a large update:** about 7 min of
-      CPU on the cottage Q (2026-12-23, 104 packages with files the old
-      database lists, 494 MiB of cached apks read), at the end of the
-      transaction, before apk writes its database. The job reports `stalled`
-      meanwhile, and a pre-r70 bridge's 600 s limit can kill apk there.
+- [ ] **Publish device r147:** `nq-apk-restore --trigger` took about 7 min at
+      the end of the cottage Q's update (2026-12-23), before apk wrote its
+      database. Fixed in r147 (5.4 s there against a stale database, run by
+      hand); not built or published yet. Read how long it takes in the next
+      large System update (`/var/log/apk.log`, the job's `stalled`).
+- [ ] **nexusq-control: an update job that ends early can forget a lost file:**
+      after a shutdown during the install, or a failed trigger, the next job
+      takes the missing file for an old gap and may reboot over it. Record it
+      before both early exits (`docs/2026-12-02-udevadm-lost-in-the-bin-merge.md`,
+      Open).
 - [ ] **Prague Q:** the direct cable (`eth-direct`, 10.42.0.2) on r138 is
       untested; plug a cable in once and confirm the profile comes up.
 - [ ] **USB OTG keyboard:** never plugged in. OTG adapter + keyboard once:

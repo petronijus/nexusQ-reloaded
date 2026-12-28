@@ -150,16 +150,61 @@ unit's next System update.
   ran and printed its summary line. The unit then stayed offline for another
   reason, wpa_supplicant 2.12: `docs/2026-12-04-wpa-supplicant-2.12-fwsup.md`.
 
+## 2026-12-28: the trigger looks only where a link can mislead apk (device r147)
+
+The first large System update with the tool, on the cottage Q on 2026-12-23
+(r142, 443 packages), timed it: about 7 minutes of CPU at the end of the
+transaction, all of it before apk wrote its database. 104 upgraded packages had
+dropped 352 files that the stale database still listed, and the tool unpacked
+every cached version of each one, 494 MiB, to find that the new version does
+not ship the file. It restored nothing. The job reported `stalled` meanwhile.
+The run the evening before, under the old bridge's 600 s limit, ended in this
+same trigger with the database unwritten.
+
+None of that needs a package. apk removes an obsolete entry by the path the
+**old** version listed. A path that leads through a directory link can be the
+file the new version has just installed: `bin/udevadm` is `usr/bin/udevadm`.
+`usr/lib/libfoo.so.1` is simply gone. So `--trigger` now keeps only the missing files that the
+stale database lists under a linked directory (`lost_through_links`), under
+their real path, and opens the packages of those alone. Without `--trigger`
+nothing changes: the database is current then, and every missing file counts.
+
+- Between the two units' recorded states (Prague 2026-11-22, cottage
+  2026-12-23), 104 upgraded packages have missing files; through links it is
+  one, the kernel package, which the System update ignores.
+- On the cottage Q, with the Prague database of 2026-11-22 bind-mounted over
+  its own in a private mount namespace and no package cache: 529 missing files
+  in 126 packages (upgraded or no longer installed), 155 of them through
+  links, all in the kernel package;
+  **5.4 s** at `nice 19`. Opening packages is not in that number, because none
+  was available; in a real update it is only what those files' packages take.
+- A file that **moved** out of an alias (the old version lists only
+  `bin/udevadm`, the new one ships `usr/bin/udevadm`) is lost the same way. The
+  trigger missed it before, since the new package has no `bin/udevadm`; the
+  update job's own check caught it. The trigger now restores it as well.
+  systemd is such a package: the Prague database lists `init`, `reboot` and
+  `shutdown` only under `sbin/` and `usr/sbin/`, the cottage's under `usr/bin/`.
+- The reverse, a file that moves from `usr/bin/` to a linked `usr/sbin/` (a
+  systemd downgrade), is lost too. No version of the trigger restores it,
+  because nothing is written through a link. `--check` lists it and `apk fix`
+  reinstalls it; the update job does both, a hand-run `apk upgrade` does not.
+  The trigger still ends with its one line that points at `--check`.
+- What the trigger no longer does: restore a file that was already missing
+  before the transaction. `nq-apk-restore` by hand does. The update job only
+  logs such a file, see the next section.
+
 ## Open
 
 - Why the loss reproduced in the chroot and not on the Prague Q.
 
-- Time the trigger on the Q during the first real System update with r136.
-  It parses the database and, while the database is stale, opens the cached
-  `.apk` of every package that removed a file under the scanned directories.
-  The `--check` alone takes 5.5 s.
-- Before r76 reaches the cottage Q, run `nq-apk-restore --check` there (after
-  r136 is in) and read what is already missing.
+- Time the trigger during the first large System update with r147, and replay
+  the chroot runs above (systemd-udevd 262 -> 263 with real apk) with it.
+- **The update job can forget a file it lost** (review of r147, from the code
+  and the job's test rig, not seen on a unit). `OtaRunner.run` leaves before
+  `_repair_missing` when a shutdown comes during the install or `_apk_failed`
+  gives a reason, and nothing is written to `ota-missing.json`. The next job
+  then finds the file already gone, takes it for an old gap, logs it and may
+  reboot. The job should record what is missing before both early exits.
 
 - Report upstream (pmaports systemd packaging, or apk-tools' removal of a path
   through a directory symlink), with the chroot reproduction. Ask Petr first.

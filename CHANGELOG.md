@@ -6,6 +6,19 @@ All notable changes to Nexus Q Reloaded. Format follows
 
 ## [Unreleased]
 
+### Fixed — a large System update no longer sits at its last step (device **r147**)
+
+- **The check for files apk deleted through a link takes seconds, not minutes.**
+  `nq-apk-restore --trigger` unpacked the cached package of everything that had
+  dropped a file: 104 packages and about 7 minutes on the cottage Q on
+  2026-12-23, with the update shown as stalled and apk's database not yet
+  written. It now looks only at files the old version listed under a linked
+  directory (`/bin`, `/sbin`, `/lib`, `/usr/sbin`), where it can restore one:
+  5.4 s on the same Q against a stale database, plus the packages of any file
+  really lost (`docs/2026-12-02-udevadm-lost-in-the-bin-merge.md`).
+- A file that moved from `/bin` to `/usr/bin` between two versions is restored
+  in the transaction too, not only by the update job's check after it.
+
 ### Changed — finer volume steps where a room listens (`nexusq-alsa-vol` **r2**, `nexusq-control` **r85**, `nexusq-mqtt` **r21**, device **r145**)
 
 - **The volume percent is spread evenly in dB**, 0.6 to 0.7 dB a point, instead of

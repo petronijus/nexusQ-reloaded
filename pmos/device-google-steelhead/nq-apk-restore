@@ -21,6 +21,9 @@ installed is in the cache it installed from (the System update's
 /var/cache/nexusq-ota, or apk's own cache), so the file comes from that
 package. Which version of the package: the one whose files are on disk now,
 so the answer does not depend on whether apk has rewritten its database yet.
+Inside the transaction it has not, so every file the upgrade dropped on purpose
+is "missing" too; `--trigger` therefore looks only at files the database lists
+under a linked directory (see lost_through_links), and opens no other package.
 A file goes in place only when its content matches the checksum the package
 carries for it, and never over anything that exists. What cannot be restored
 is printed, loudly, for `apk fix`.
@@ -72,6 +75,37 @@ def missing_files(root=None):
                 if not os.path.lexists(os.path.join(root, p)):
                     out.append((pkg, p))
     return out
+
+
+def lost_through_links(missing, root=None):
+    """Of missing_files(), the (package, path) that apk can have deleted through
+    a directory link and this tool can put back, each under its real path.
+
+    apk removes an entry the new version no longer has by the path the OLD
+    version listed. When that path leads through a link (bin/udevadm, with
+    /bin -> usr/bin), it can be the file the new version has just installed;
+    an obsolete entry under its real path (usr/lib/libfoo.so.1) is nearly always
+    simply gone. While the database is stale this tells the two apart without
+    opening a package. On 2026-12-23 the cottage Q's update dropped files from
+    104 packages, and unpacking each of them from the cache took 7 minutes, all
+    of it before apk wrote its database.
+
+    The real path is returned even when only the link's path was listed: a file
+    that moved from bin/ to usr/bin/ is lost the same way. The reverse (usr/bin/
+    to a linked usr/sbin/, a downgrade across the merge) loses the file too, but
+    its package lists it under the link, where nothing is ever written: that one
+    is for `--check` and `apk fix`."""
+    root = ROOT if root is None else root
+    top = os.path.realpath(root)
+    real = {}
+    resolved = []
+    for pkg, p in missing:
+        d, name = os.path.split(p)
+        if d not in real:
+            real[d] = os.path.relpath(os.path.realpath(os.path.join(root, d)), top)
+        resolved.append((pkg, p, os.path.join(real[d], name)))
+    through_link = {r for _, p, r in resolved if r != p}
+    return list(dict.fromkeys((pkg, r) for pkg, _, r in resolved if r in through_link))
 
 
 def _member_sha1(t, m):
@@ -277,20 +311,20 @@ def main(argv):
         for pkg, p in missing:
             print(f"{pkg}\t{p}")
         return EXIT_MISSING if missing else 0
-    if not missing:
-        return 0
-    left = restore(missing)
     if argv == ["--trigger"]:
         # Inside the transaction apk has not rewritten its database yet: it
         # still lists the files of the versions this transaction replaced, so
         # most of what is "missing" here is what the upgrade removed on purpose.
         # Only a restore is reported; the verdict is `--check` after apk exits.
+        restore(lost_through_links(missing))
+        left = sum(not os.path.lexists(os.path.join(ROOT, p)) for _, p in missing)
         if left:
             log(
-                f"{len(left)} file(s) the old database lists are not on disk (most are files this upgrade removed); "
+                f"{left} file(s) the old database lists are not on disk (most are files this upgrade removed); "
                 "after apk exits, `nq-apk-restore --check` lists any that are really missing, for `apk fix`"
             )
         return 0
+    left = restore(missing)
     for pkg, p in left:
         log(f"WARNING /{p} of {pkg} is missing and was not restored: run `apk fix {pkg}` before rebooting")
     return EXIT_MISSING if left else 0

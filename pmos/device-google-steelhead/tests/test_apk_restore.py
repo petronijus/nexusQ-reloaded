@@ -99,6 +99,12 @@ class Root:
     def path(self, p):
         return os.path.join(self.root, p)
 
+    def merge_lib(self):
+        """/lib -> usr/lib, as on a unit (the database moves with it)."""
+        os.makedirs(self.path("usr"), exist_ok=True)
+        os.rename(self.path("lib"), self.path("usr/lib"))
+        os.symlink("usr/lib", self.path("lib"))
+
 
 UDEVADM_263 = b"\x7fELF udevadm 263"
 UDEVADM_262 = b"\x7fELF udevadm 262"
@@ -139,6 +145,39 @@ class RestoreTest(unittest.TestCase):
             "usr/lib/systemd/systemd-udevd": ("->", "../../bin/udevadm"),
         }
         return files
+
+    def udevd_inside_the_transaction(self, listed=("bin/udevadm", "usr/bin/udevadm")):
+        """The same loss as the trigger meets it: /bin links to usr/bin, and
+        the database still describes 262, which listed udevadm under both."""
+        r = self.r
+        os.makedirs(r.path("usr/bin"))
+        os.symlink("usr/bin", r.path("bin"))
+        r.put("usr/lib/udev/hwdb.bin", HWDB_263)
+        r.package("systemd-udevd", "262-r6", [*listed, "usr/lib/udev/hwdb.bin"])
+        r.write_db()
+        r.cached(
+            "systemd-udevd",
+            "262-r6",
+            {
+                "bin/udevadm": ("->", "../usr/bin/udevadm"),
+                "usr/bin/udevadm": UDEVADM_262,
+                "usr/lib/udev/hwdb.bin": HWDB_262,
+            },
+        )
+        return {"usr/bin/udevadm": UDEVADM_263, "usr/lib/udev/hwdb.bin": HWDB_263}
+
+    def opened_packages(self):
+        """The names of the cached packages the tool opens from now on."""
+        opened = []
+        real = tarfile.open
+
+        def spy(name, *a, **k):
+            opened.append(os.path.basename(name))
+            return real(name, *a, **k)
+
+        self.mod.tarfile.open = spy
+        self.addCleanup(setattr, self.mod.tarfile, "open", real)
+        return opened
 
     def test_restores_udevadm_from_the_installed_package(self):
         files = self.udevd_after_the_bad_upgrade()
@@ -265,20 +304,100 @@ class RestoreTest(unittest.TestCase):
         t.close()
 
     def test_trigger_mode_restores_and_never_fails(self):
-        files = self.udevd_after_the_bad_upgrade()
-        self.r.cached("systemd-udevd", "263_rc1-r0", files)
+        self.r.cached("systemd-udevd", "263_rc1-r0", self.udevd_inside_the_transaction())
         rc, _, err = self.run_tool("--trigger")
         self.assertEqual(rc, 0)
         self.assertIn("restored /usr/bin/udevadm", err)
+        with open(self.r.path("usr/bin/udevadm"), "rb") as f:
+            self.assertEqual(f.read(), UDEVADM_263)
 
     def test_trigger_mode_does_not_cry_wolf_over_a_stale_database(self):
         # Inside the transaction the database still lists the replaced
         # version's files: no per-file WARNING, one line pointing at --check.
-        self.udevd_after_the_bad_upgrade()
+        self.udevd_inside_the_transaction()
         rc, _, err = self.run_tool("--trigger")
         self.assertEqual(rc, 0)
         self.assertNotIn("WARNING", err)
         self.assertIn("nq-apk-restore --check", err)
+
+    def test_trigger_mode_opens_no_package_for_files_an_upgrade_removed(self):
+        # The cottage Q, 2026-12-23: 104 upgraded packages had dropped a file
+        # (libfoo.so.1 -> libfoo.so.2). Unpacking all of them from the cache
+        # took 7 minutes, with the database still unwritten. Such a file was
+        # listed under its real path only, so no link can have misled apk.
+        r = self.r
+        os.makedirs(r.path("usr/bin"))
+        os.symlink("usr/bin", r.path("bin"))
+        r.merge_lib()
+        r.put("usr/lib/libfoo.so.2", b"foo 2")
+        r.package("foo", "1-r0", ["usr/lib/libfoo.so.1", "usr/bin/foo-old"])
+        r.write_db()
+        r.cached("foo", "1-r0", {"usr/lib/libfoo.so.1": b"foo 1", "usr/bin/foo-old": b"old"})
+        r.cached("foo", "2-r0", {"usr/lib/libfoo.so.2": b"foo 2"})
+        opened = self.opened_packages()
+        rc, _, err = self.run_tool("--trigger")
+        self.assertEqual(rc, 0)
+        self.assertEqual(opened, [])
+        # Still counted: after a hand-run `apk upgrade` this line is the only
+        # pointer to --check.
+        self.assertIn("2 file(s)", err)
+        self.assertIn("nq-apk-restore --check", err)
+
+    def test_trigger_mode_opens_only_the_package_that_lost_a_file(self):
+        r = self.r
+        r.package("foo", "1-r0", ["usr/lib/libfoo.so.1"])
+        r.cached("foo", "2-r0", {"usr/lib/libfoo.so.2": b"foo 2"})
+        r.cached("systemd-udevd", "263_rc1-r0", self.udevd_inside_the_transaction())
+        opened = self.opened_packages()
+        _, _, err = self.run_tool("--trigger")
+        self.assertIn("restored /usr/bin/udevadm", err)
+        self.assertEqual({n.rsplit("-", 2)[0] for n in opened}, {"systemd-udevd"})
+
+    def test_trigger_mode_restores_a_file_that_moved_out_of_the_alias(self):
+        # The old version listed only bin/udevadm, the new one ships
+        # usr/bin/udevadm: removing the old entry deletes the new file.
+        files = self.udevd_inside_the_transaction(listed=("bin/udevadm",))
+        self.r.cached("systemd-udevd", "263_rc1-r0", files)
+        rc, _, err = self.run_tool("--trigger")
+        self.assertEqual(rc, 0)
+        self.assertIn("restored /usr/bin/udevadm", err)
+        with open(self.r.path("usr/bin/udevadm"), "rb") as f:
+            self.assertEqual(f.read(), UDEVADM_263)
+
+    def test_trigger_mode_follows_a_chain_of_links(self):
+        # systemd's init on a unit: listed as sbin/init and usr/sbin/init, with
+        # /sbin -> usr/sbin and /usr/sbin -> bin; the new version ships
+        # usr/bin/init. One lost file, restored once.
+        r = self.r
+        os.makedirs(r.path("usr/bin"))
+        os.symlink("bin", r.path("usr/sbin"))
+        os.symlink("usr/sbin", r.path("sbin"))
+        r.put("usr/lib/systemd/systemd", b"systemd 263")
+        r.package("systemd", "262-r6", ["sbin/init", "usr/sbin/init", "usr/lib/systemd/systemd"])
+        r.write_db()
+        self.assertEqual(self.mod.lost_through_links(self.mod.missing_files()), [("systemd", "usr/bin/init")])
+        init = ("->", "../lib/systemd/systemd")
+        r.cached("systemd", "263-r0", {"usr/bin/init": init, "usr/lib/systemd/systemd": b"systemd 263"})
+        rc, _, err = self.run_tool("--trigger")
+        self.assertEqual((rc, err.count("restored")), (0, 1), err)
+        self.assertNotIn("not on disk", err)
+        self.assertEqual(os.readlink(r.path("usr/bin/init")), init[1])
+
+    def test_trigger_mode_finds_a_loss_below_an_alias_and_across_packages(self):
+        # /lib -> usr/lib, a directory below it, and the two entries in two
+        # packages: `old` listed the alias path, `new` owns the real file.
+        r = self.r
+        r.merge_lib()
+        os.makedirs(r.path("usr/lib/udev/rules.d"))
+        r.put("usr/lib/udev/new.conf", b"conf")
+        r.package("old", "1-r0", ["lib/udev/rules.d/50-x.rules"])
+        r.package("new", "1-r0", ["usr/lib/udev/rules.d/50-x.rules", "usr/lib/udev/new.conf"])
+        r.write_db()
+        r.cached("new", "1-r0", {"usr/lib/udev/rules.d/50-x.rules": b"rule", "usr/lib/udev/new.conf": b"conf"})
+        rc, _, err = self.run_tool("--trigger")
+        self.assertEqual(rc, 0)
+        with open(r.path("usr/lib/udev/rules.d/50-x.rules"), "rb") as f:
+            self.assertEqual(f.read(), b"rule", err)
 
     def test_two_cached_versions_that_disagree_restore_nothing(self):
         # An old and a new udevd share every other file: the version on disk
