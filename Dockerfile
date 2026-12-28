@@ -11,10 +11,11 @@ RUN apk add --no-cache \
 # `required_pmbootstrap_version` to 3.11.0 upstream, and EVERY build — OTA and
 # full — died in Phase 7b with "Please update your pmbootstrap version".
 # docker-build.sh pins pmaports to a matching commit for the same reason; bump
-# the two together, deliberately, and re-verify the three pmbootstrap monkey
-# patches (backend.py abuild-as-root, partition.py partitions_mount,
-# blockdevice.py) still apply — they are load-bearing and only warn when they
-# miss.
+# the two together, deliberately, and re-verify the seven pmbootstrap monkey
+# patches of docker-build.sh Phase 6b still apply (backend.py abuild-as-root,
+# partition.py partitions_mount and blockdevice.py are load-bearing and only
+# warn when they miss). At 3.13.1 or later drop the apkindex.py one: upstream
+# has the same fix.
 ARG PMBOOTSTRAP_REF=3.11.0
 RUN pip3 install --break-system-packages \
     "git+https://gitlab.postmarketos.org/postmarketOS/pmbootstrap.git@${PMBOOTSTRAP_REF}" \

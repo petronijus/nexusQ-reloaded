@@ -40,6 +40,13 @@ All notable changes to Nexus Q Reloaded. Format follows
 ### Fixed — tools
 
 - `nq-health-report`: the span no longer goes negative when the log joins two boots.
+- **Builds read Alpine's index again.** Alpine splits long dependency lists over
+  several lines since December 2026, and pmbootstrap 3.11.0 stopped at the first
+  such package (`Key provides specified twice in block`). `docker-build.sh`
+  carries upstream's fix from 3.13.1.
+- **`install-fleet-signing-key.sh` works on a fresh build volume.** It left the
+  key out of the trusted ones, expecting pmbootstrap to add it, and the first
+  build stopped with `UNTRUSTED signature`.
 - `deploy-rootfs-slot.sh --reboot`: a public image, which carries no ssh keys, is
   reported as answering but refusing the login (exit 3), not as dead. `--try` now
   refuses a slot without root's `authorized_keys` unless `--keyless` is given: a

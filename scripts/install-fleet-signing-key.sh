@@ -107,7 +107,14 @@ reconcile() {  # reconcile <apply:0|1>
           else rc=1; fi
         done
       else
-        say "trust: no config_apk_keys yet (fresh volume) -- pmbootstrap will create it from config_abuild on first init"
+        # pmbootstrap copies the abuild key here only when it GENERATED that key
+        # (build/init.py), so on a fresh volume that got ours first nothing ever
+        # trusts it, and the build dies at the first index update (2026-12-26).
+        # Its own init adds just the keys that are missing, so ours may go first.
+        say "trust: no config_apk_keys yet (fresh volume) -- pmbootstrap fills it with the distribution keys only"
+        if [ "$APPLY" = 1 ]; then
+          mkdir -p /w/config_apk_keys && cp /fleet.pub /w/config_apk_keys/$NAME.rsa.pub && say "  -> installed"
+        else rc=1; fi
       fi
       # -- packages/: an apk the chroots no longer trust breaks abuild'"'"'s index update
       #    for EVERY later build ("Failed to create index"), so park them. Nothing is

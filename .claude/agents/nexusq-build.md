@@ -244,6 +244,8 @@ each fleet-signed apk — and a full image built there bakes the retired key int
 `/etc/apk/keys` (the v1.13.0 drift replayed). `install-fleet-signing-key.sh` now
 reconciles on every run, `--check` included (fleet pub → `config_apk_keys/`, other
 `pmos@local-*` → `config_apk_keys/retired/`, foreign-signed apks → `.retired-<key>/`).
+A **fresh** volume had the same fault until 2026-12-26: pmbootstrap trusts the abuild key
+only when it generated it, so the script now installs the trust itself.
 If you see that error signature, run `scripts/install-fleet-signing-key.sh --check`
 before anything else. First release cut end to end on the MacBook: **v1.15.2**
 (13.5 min full build, `verify-rootfs.sh` 29/29, parity 13/13).
@@ -416,9 +418,9 @@ Both halves used to float, so what a build did depended on the day it ran:
 On 2026-08-16 upstream pmaports raised `pmbootstrap_min_version` to 3.11.0 and
 **every build died in Phase 7b** against an image carrying 3.10.1. Bump the two
 **together and deliberately**, never as a side effect, and after any bump
-re-check that Phase 6b still reports **all four** patches as applied — they only
+re-check that Phase 6b still reports **all seven** patches as applied — most only
 WARN when they miss, and `backend.py` is load-bearing (without it abuild hangs in
-fakeroot under qemu).
+fakeroot under qemu). From 3.13.1 on, drop the `apkindex.py` patch: upstream has it.
 
 Three gates now run early and fail loudly. **If you "fix" a build by deleting
 one of them, you have broken the build, not fixed it.**
@@ -472,6 +474,7 @@ the same night).
 |---|---|---|
 | `/src ... not found` + `sudo: a terminal is required` | ran `./docker-build.sh` on the host | run via `docker run` (above) |
 | `Chroot 'buildroot_armv7' is for the 'edge' channel, but you are on 'systemd-edge'` | stale `nexusq-workdir` volume from an older (OpenRC/`edge`) build after the init system was switched | `docker volume rm nexusq-workdir`, then rebuild cold. (`auto_zap_misconfigured_chroots = silently` in the cfg should pre-empt it; the volume wipe is the guaranteed fix.) |
+| `Key provides specified twice in block` (every pmbootstrap call, from Phase 7b on; the build then dies at 7bc crossdirect) | apk-tools splits long dependency lists over several APKINDEX lines; Alpine edge has such packages since 2026-12 | FIXED 2026-12-26 in Phase 6b (`apkindex.py`, upstream c31b6ac7, released in pmbootstrap 3.13.1) |
 | `Invalid value for 'auto_zap_misconfigured_chroots': 'True'` | wrong config value | must be `no` / `yes` / `silently` in the pmbootstrap cfg block of `docker-build.sh` |
 | rc 141, `find ... \| head` under `pipefail` | SIGPIPE | already fixed (`find -print -quit`); if it returns, re-apply |
 | `Packages must not put anything under /usr/local` | abuild | install device-pkg binaries to `/usr/bin` (APKBUILD + `.service` ExecStart) |

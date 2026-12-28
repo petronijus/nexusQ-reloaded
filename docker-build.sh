@@ -171,7 +171,7 @@ PMAPORTS_URL="https://gitlab.postmarketos.org/postmarketOS/pmaports.git"
 # bumped pmaports' `required_pmbootstrap_version` to 3.11.0 and EVERY build --
 # OTA and full -- died in Phase 7b, mid-run, after all the staging work.
 # Set PMAPORTS_REF=main (or any ref) to deliberately track upstream again; bump
-# this pin together with PMBOOTSTRAP_REF, and re-verify that the six pmbootstrap
+# this pin together with PMBOOTSTRAP_REF, and re-verify that the seven pmbootstrap
 # monkey patches in Phase 6b still apply (they only WARN when they miss, and
 # backend.py is load-bearing: without it abuild hangs in fakeroot under qemu).
 # 2026-12-01: moved from 11e89dfb (2026-08-16) to 34bb06b4 (2026-12-01). The
@@ -273,7 +273,7 @@ elif [ "$(printf '%s\n%s\n' "$_pmb_need" "$_pmb_have" | sort -V | head -1)" != "
     echo "  this image has $_pmb_have"
     echo "  Fix: bump ARG PMBOOTSTRAP_REF in the Dockerfile to >= $_pmb_need,"
     echo "       rebuild the image (docker build -t nexusq-builder .), and re-check"
-    echo "       that Phase 6b still reports all SIX patches as applied."
+    echo "       that Phase 6b still reports all SEVEN patches as applied."
     echo "  (Or pin PMAPORTS_REF to an older pmaports commit.)"
     exit 1
 else
@@ -604,6 +604,7 @@ PART_PY="/usr/lib/python3.12/site-packages/pmb/install/partition.py"
 BACKEND_PY="/usr/lib/python3.12/site-packages/pmb/build/backend.py"
 CHECKSUM_PY="/usr/lib/python3.12/site-packages/pmb/build/checksum.py"
 BLOCKDEV_PY="/usr/lib/python3.12/site-packages/pmb/install/blockdevice.py"
+APKINDEX_PY="/usr/lib/python3.12/site-packages/pmb/parse/apkindex.py"
 
 sudo python3 << 'PATCH_APK'
 path = "/usr/lib/python3.12/site-packages/pmb/helpers/apk.py"
@@ -792,6 +793,42 @@ else:
     raise SystemExit(1)
 PATCH_CHECKSUM
 
+sudo python3 << 'PATCH_APKINDEX'
+# THE "Key provides specified twice in block" fix (2026-12-26). apk-tools now
+# splits a long dependency list over several `p:`/`D:` lines of the APKINDEX, and
+# Alpine edge carries two packages that need it (rocq, ocaml-compiler-libs).
+# pmbootstrap up to 3.13.0 raises on the second line, so every pmbootstrap call
+# that reads the community index dies, whatever is being built.
+# This is upstream's own fix (c31b6ac7, released in 3.13.1), applied to where the
+# parser lives in our pinned version. Drop it when PMBOOTSTRAP_REF reaches 3.13.1.
+path = "/usr/lib/python3.12/site-packages/pmb/parse/apkindex.py"
+with open(path) as f:
+    content = f.read()
+
+old = """            if key in ret:
+                raise RuntimeError(f"Key {key} specified twice in block: {ret}, file: {path}")
+"""
+new = """            if key in ret:
+                if key in ("provides", "depends"):
+                    ret[key] += " " + line[2:]
+                    continue
+                raise RuntimeError(f"Key {key} specified twice in block: {ret}, file: {path}")
+"""
+
+if new in content:
+    print("  apkindex.py: already patched (idempotent re-run)")
+elif content.count(old) == 1:
+    content = content.replace(old, new)
+    with open(path, "w") as f:
+        f.write(content)
+    print("  Patched apkindex.py: dependency lists split over several lines are joined")
+else:
+    print("  apkindex.py: PATTERN NOT FOUND (pmbootstrap changed its APKINDEX parser?)")
+    # Fatal: Phase 7b carries on past checksum errors, so a miss would surface
+    # much later as a misleading crossdirect failure.
+    raise SystemExit(1)
+PATCH_APKINDEX
+
 sudo python3 << 'PATCH_BACKEND'
 # THE fakeroot fix. ROOT CAUSE of the build hanging forever at
 # ">>> <pkg>: Entering fakeroot..." (device-google-steelhead reliably; any
@@ -865,6 +902,7 @@ sudo python3 -c "import py_compile; py_compile.compile('$PART_PY', doraise=True)
 sudo python3 -c "import py_compile; py_compile.compile('$BACKEND_PY', doraise=True)" && echo "    backend.py: OK"
 sudo python3 -c "import py_compile; py_compile.compile('$BLOCKDEV_PY', doraise=True)" && echo "    blockdevice.py: OK"
 sudo python3 -c "import py_compile; py_compile.compile('$CHECKSUM_PY', doraise=True)" && echo "    checksum.py: OK"
+sudo python3 -c "import py_compile; py_compile.compile('$APKINDEX_PY', doraise=True)" && echo "    apkindex.py: OK"
 
 echo ""
 echo "=== Phase 6c: Pre-create /dev/loop* nodes (docker static /dev) ==="
