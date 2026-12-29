@@ -13,10 +13,13 @@ import shutil
 import tempfile
 import unittest
 from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-co = SourceFileLoader("check_overrides", str(ROOT / "scripts" / "check-overrides.py")).load_module()
+_loader = SourceFileLoader("check_overrides", str(ROOT / "scripts" / "check-overrides.py"))
+co = module_from_spec(spec_from_loader(_loader.name, _loader))
+_loader.exec_module(co)
 
 BASE = """pkgname=demo
 pkgver=1.0

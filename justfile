@@ -9,7 +9,7 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 
 # The device's python3 minor; the host tests run on the same one (uv fetches it).
 
-python := "3.14"
+python := "3.15"
 
 # List the recipes
 default:

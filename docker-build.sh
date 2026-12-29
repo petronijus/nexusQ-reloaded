@@ -1353,6 +1353,62 @@ fi
 # work around here.
 
 
+# --- NEXUSQ_RESUME=1: take up a full build that failed after its packages -----
+# The packages are most of a full build (librespot alone took 70 minutes of two
+# hours on 2026-12-29), and what can fail after them -- the install, the export,
+# a ship gate -- is not about them. So a full build leaves a record in the work
+# volume: the sum of every file that went into the packages, and of every apk
+# that came out. NEXUSQ_RESUME=1 keeps those apks if both still hold, file for
+# file, and refuses to run if either does not. The gates after each package, the
+# systemd check, the install and the ship gates all run as always. Without the
+# variable every package is rebuilt, as before.
+_PKG_RECORD="$WORK/nexusq-packages"
+_package_inputs() {
+    (
+        cd "$SRC"
+        find pmos userspace kernel firmware scripts/make-ab-initramfs.py -type f \
+            ! -path '*/__pycache__/*' ! -path pmos/release-notes.json -print0 \
+            | LC_ALL=C sort -z | xargs -0 sha256sum
+        # This script up to Phase 8b: it stages, patches and builds the packages.
+        echo "$(awk '/^ *echo "=== Phase 8b/{exit} {print}' docker-build.sh | sha256sum | cut -d' ' -f1)  docker-build.sh, up to Phase 8b"
+    )
+    echo "pmaports=$PMAPORTS_REF no-cross=${NEXUSQ_NO_CROSS:-0}/${NEXUSQ_KERNEL_NO_CROSS:-0} public=${PUBLIC_RELEASE:-0}"
+}
+_pkg_inputs=$(_package_inputs)
+if [ "${NEXUSQ_RESUME:-0}" = "1" ]; then
+    echo "=== NEXUSQ_RESUME=1: keep the packages of the last full build ==="
+    if [ ! -f "$_PKG_RECORD.inputs" ] || [ ! -f "$_PKG_RECORD.sha256" ]; then
+        echo "  ERROR: no full build has left its record in this volume; build without NEXUSQ_RESUME."
+        exit 1
+    fi
+    if ! diff "$_PKG_RECORD.inputs" - <<<"$_pkg_inputs"; then
+        echo "  ERROR: the package inputs changed since that build (above); build without NEXUSQ_RESUME."
+        exit 1
+    fi
+    if ! sha256sum --check --quiet "$_PKG_RECORD.sha256"; then
+        echo "  ERROR: the volume no longer holds that build's packages (above); build without NEXUSQ_RESUME."
+        exit 1
+    fi
+    echo "  inputs unchanged ($(wc -l <"$_PKG_RECORD.inputs") lines), $(wc -l <"$_PKG_RECORD.sha256") apks intact"
+    # Every package build below passes --force; nothing else does.
+    pmbootstrap() {
+        case " $* " in
+            *" build "*)
+                case " $* " in
+                    *" --force "*)
+                        echo "  resumed, not rebuilt: pmbootstrap $*"
+                        return 0
+                        ;;
+                esac
+                ;;
+        esac
+        command pmbootstrap "$@"
+    }
+else
+    rm -f "$_PKG_RECORD.inputs" "$_PKG_RECORD.sha256"
+    touch "$_PKG_RECORD.started"
+fi
+
 echo "=== Phase 7c: Build nexusqd app package (armv7/musl) ==="
 sudo mkdir -p /tmp/output && sudo chown pmos:pmos /tmp/output
 set +e
@@ -1906,6 +1962,18 @@ if [ $BUILD_RC -ne 0 ]; then
     exit 1
 fi
 
+# What NEXUSQ_RESUME=1 goes on from (above Phase 7c). The inputs are compared
+# with those at the start: a file edited during the build leaves no record.
+if [ "${NEXUSQ_RESUME:-0}" != "1" ]; then
+    if [ "$(_package_inputs)" = "$_pkg_inputs" ]; then
+        find "$WORK/packages" -name '*.apk' -newer "$_PKG_RECORD.started" -print0 \
+            | LC_ALL=C sort -z | xargs -0 sha256sum >"$_PKG_RECORD.sha256"
+        printf '%s\n' "$_pkg_inputs" >"$_PKG_RECORD.inputs"
+    else
+        echo "  NOTE: a package input changed during this build, so NEXUSQ_RESUME=1 cannot take it up."
+    fi
+fi
+
 if [ $BUILD_RC -eq 0 ]; then
     echo ""
     echo "=== Phase 8b: Pre-build systemd (avoid a mid-install build+zap) ==="
@@ -2103,7 +2171,6 @@ print(f\"{p['start']} {p['size']} {ss}\")
         # or raced apk slipping into the install, the exact failure that flashed a
         # crashing python earlier. If it is qemu-corrupted, refuse to emit a flashable
         # image. See scripts/verify-libpython-clean.py + the qemu-user-corrupts note.
-        SHIP_LIBPY="$RP_MNT/usr/lib/libpython3.14.so.1.0"
         # PROVENANCE FIRST, then integrity. The 2026-08-17 cold build shipped a
         # python nobody had chosen: our override went inert when Alpine moved to
         # 3.14.7 (apk compares pkgver before pkgrel) and the gate still said PASS,
@@ -2122,6 +2189,10 @@ print(f\"{p['start']} {p['size']} {ss}\")
               if (pkg && ver) { print ver; exit } }' \
             "$RP_MNT/lib/apk/db/installed" 2>/dev/null)"
         echo "  SHIP GATE: rootfs python3 = ${_ship_py:-<not installed>}"
+        # The library is named after the INSTALLED python's minor. A fixed 3.14
+        # here failed the first image after Alpine moved to 3.15 (2026-12-29),
+        # saying "python3 is missing" about a rootfs that had a good one.
+        SHIP_LIBPY="$RP_MNT/usr/lib/libpython$(echo "${_ship_py:-none}" | cut -d. -f1,2).so.1.0"
         if [ -f "$SHIP_LIBPY" ]; then
             if python3 "$SRC/scripts/verify-libpython-clean.py" "$SHIP_LIBPY"; then
                 echo "  SHIP GATE: installed libpython is clean."

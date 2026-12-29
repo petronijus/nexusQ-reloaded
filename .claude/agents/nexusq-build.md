@@ -154,6 +154,18 @@ context), Phase 3 `MISSING: CONFIG_LEDS_LP5523` (the LED is the AVR driver, not
 LP5523). Everything else — including any `command not found` in Phase 7 or any
 `Entering fakeroot...` that does not immediately move on — is a real problem.
 
+### `NEXUSQ_RESUME=1` — take up a full build that failed after its packages (since 2026-12-29)
+
+A full build leaves a record in the work volume: `nexusq-packages.inputs` (the sum of
+every file under `pmos/`, `userspace/`, `kernel/`, `firmware/`, plus `docker-build.sh` up
+to Phase 8b, the pmaports pin and the cross/public switches) and
+`nexusq-packages.sha256` (the apks it built). When the install, the export or a ship gate
+then fails, fix that and run the same `docker run` with `-e NEXUSQ_RESUME=1`: the
+`--force` package builds are skipped if both still hold, and the build stops with a diff
+if not. Everything else runs, every ship gate included. Never edit the record to get past
+a refusal; build in full. An edit to `docker-build.sh` **above** Phase 8b invalidates it
+by design.
+
 ### `OTA_PACKAGES_ONLY=1` — targeted OTA build (no rootfs, since `024d928`; arbitrary aport set via `OTA_PACKAGES` since `1262af0`)
 
 For an OTA that ships **only** daemon/config apks (not a fresh rootfs/boot.img),
@@ -327,7 +339,7 @@ three string replacements need re-targeting). That, not fakeroot-tcp, is the fix
 ### python3 — the override is RETIRED; only the ship gate remains (2026-08-17)
 
 **There is no `pmos/python3` any more, no Phase 7d, and no `PYTHON3_VALIDATE_RUNS`.**
-The rootfs ships **Alpine's stock `python3 3.14.7-r0`**, and that is correct — do not
+The rootfs ships **Alpine's stock `python3`** (3.15.3-r0 since 2026-12-29; 3.14.7-r0 then), and that is correct — do not
 try to "restore" the override, and do not report its absence as a build defect.
 
 **Why it existed:** Alpine's stock `python3-3.14.5-r2` SIGSEGVed on real ARMv7
@@ -366,7 +378,7 @@ the speexdsp `pkgrel=100` pin: a version pin only holds while `pkgver` matches.
    judges whatever libpython is present regardless of provenance.
 2. **The Phase 10 SHIP GATE** — it prints *which* python3 the rootfs actually contains
    (read from apk's own db, the question nobody had been asking), gates the **installed**
-   `usr/lib/libpython3.14.so.1.0`, and treats a **missing** python3 as a hard FAILURE
+   `usr/lib/libpython3.X.so.1.0` (X = the installed python's minor), and treats a **missing** python3 as a hard FAILURE
    (`nexusq-control`, `nexusq-mqtt`, `nexusq-btagent`, `nexusq-nfc` are all stdlib-python
    daemons). ⚠️ Its `awk` runs in paragraph mode and needs `FS="\n"` — `/^P:python3$/`
    with `RS=""` anchors to the *record*, not the line, and silently never matches.
@@ -667,11 +679,11 @@ Check and REPORT each (PASS/FAIL + evidence):
   rootfs — `find usr etc lib -uid 12345` returns nothing. uid-12345-owned files would
   mean abuild ran unprivileged and faked was bypassed wrongly.
 - **python3 is PRESENT and gate-clean** (Phase 10 already runs this ship gate; re-confirm
-  on the mounted rootfs): `usr/lib/libpython3.14.so.1.0` exists, the installed package is
-  Alpine's stock **`python3-3.14.7-r0`** *(there has been **no local override since
+  on the mounted rootfs): `usr/lib/libpython3.X.so.1.0` exists, the installed package is
+  Alpine's stock **`python3`** (3.15.3-r0 on 2026-12-29) *(there has been **no local override since
   2026-08-17** — it had gone inert because apk compares `pkgver` before `pkgrel`; a rootfs
   shipping `3.14.5-r5` would mean the retirement got reverted, not that things are well)*,
-  and `python3 scripts/verify-libpython-clean.py <mnt>/usr/lib/libpython3.14.so.1.0`
+  and `python3 scripts/verify-libpython-clean.py <mnt>/usr/lib/libpython3.X.so.1.0`
   reports CLEAN. A **missing** python3 is a hard failure (four stdlib-python daemons
   depend on it). A CORRUPT result means a corrupt libpython slipped through — that rootfs
   will SIGSEGV `onboard`/`blueman`/`sleep-inhibitor`/`gdb` on device. Rebuild; do not

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Deterministic build-integrity gate for libpython3.14.so.1.0 (and any armv7 lib).
+Deterministic build-integrity gate for libpython3.X.so.1.0 (and any armv7 lib).
 
 WHAT THIS GUARDS: the BUILT libpython having garbage in regions the C standard
 guarantees are zero -- specifically the PROGBITS sections .PyRuntime (holds _PyRuntime /
@@ -22,7 +22,7 @@ OUTSIDE both (a) the small statically-initialised head of each section and (b) t
 dynamic-relocation slots (legit pointers). Clean builds score ~0; corrupt builds score
 thousands.
 
-Usage:  verify-libpython-clean.py <libpython3.14.so.1.0>   [--verbose]
+Usage:  verify-libpython-clean.py <libpython3.X.so.1.0>   [--verbose]
 Exit 0 = clean, 1 = corrupt, 2 = usage/parse error.
 """
 
