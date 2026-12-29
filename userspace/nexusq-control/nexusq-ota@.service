@@ -22,10 +22,13 @@ ExecStart=/usr/bin/nexusq-control --ota-run %i
 # A shutdown stops the job: SIGTERM goes to the runner only (KillMode=mixed),
 # which stops a download (nothing changed yet) but lets an install finish --
 # apk is never killed mid-commit. The SIGKILL to the rest comes only after
-# TimeoutStopSec, longer than a large install from the cache takes (393
-# packages in 380 s on 2026-11-14).
+# TimeoutStopSec. That has to hold a large install from the cache (443 packages
+# took 12 min on the cottage Q on 2026-12-23, and 7 more in a trigger that is
+# quick since device r147), then the restore of files it lost, with an `apk fix`
+# started no later than OTA_SHUTDOWN_FIX_S. It stays below the 30 min after which
+# reboot.target and poweroff.target force the shutdown.
 KillMode=mixed
-TimeoutStopSec=20min
+TimeoutStopSec=25min
 # The progress goes to /run/nexusq/ota.json. That directory is shared with
 # other units, so the runner creates it when missing instead of a
 # RuntimeDirectory= that would own (and on stop, remove) it.

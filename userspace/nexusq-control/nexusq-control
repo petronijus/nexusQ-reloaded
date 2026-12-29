@@ -4041,6 +4041,9 @@ _INERT_TRIGGERS = frozenset({"postmarketos-mkinitfs"})
 
 
 _APK_ERROR_COUNT = re.compile(r"^(\d+) errors?;", re.M)
+# apk's last line once a transaction is through, with or without errors:
+# "OK: 2124.6 MiB in 1003 packages", "1 error; 2124.6 MiB in 1003 packages".
+_APK_SUMMARY = re.compile(r"^(?:OK:|\d+ errors?;) .* in \d+ packages", re.M)
 
 
 def _apk_failed(r):
@@ -4309,6 +4312,11 @@ OTA_UNIT = "nexusq-ota@{}.service"
 # of forking `systemctl is-active` twice a second for the length of a job.
 OTA_UNIT_CGROUP = "/sys/fs/cgroup/system.slice/system-nexusq\\x2dota.slice/nexusq-ota@{}.service/cgroup.procs"
 APK_BIN = os.environ.get("NEXUSQ_APK", "apk")
+# apk renames a new file over this one at the END of a transaction, so with its
+# summary line a changed identity (_db_id) proves the commit. An exception would
+# be apk upgrading ITSELF first, in a commit of its own; it does that only for an
+# upgrade without package arguments, and ours always has some (_ota_upgrade_args).
+OTA_APK_DB = os.environ.get("NEXUSQ_APK_DB", "/lib/apk/db/installed")
 # device-google-steelhead r136: lists (--check) and restores files an apk
 # transaction deleted while its database still lists them. OtaRunner._repair_missing.
 OTA_RESTORE_TOOL = os.environ.get("NEXUSQ_APK_RESTORE", "/usr/libexec/nexusq/nq-apk-restore")
@@ -4328,6 +4336,9 @@ OTA_MAX_ATTEMPTS = 3
 OTA_DOWNLOAD_STALL_S = float(os.environ.get("NEXUSQ_OTA_DL_STALL_S", "300"))
 OTA_INSTALL_STALL_S = float(os.environ.get("NEXUSQ_OTA_INST_STALL_S", "600"))
 OTA_NET_TIMEOUT_S = 60
+# This long after a shutdown was asked for, no `apk fix` is started any more: it
+# is never stopped, and TimeoutStopSec (25 min, nexusq-ota@.service) would kill it.
+OTA_SHUTDOWN_FIX_S = 15 * 60
 # Refreshing the package lists at the start of a job: a resumed job starts at
 # boot, often before WiFi is up, and one lagging mirror makes `apk update`
 # exit non-zero although the others answered. So it is tried again for a
@@ -4385,6 +4396,11 @@ def _ota_write(path, obj):
         f.flush()
         os.fsync(f.fileno())
     os.replace(tmp, path)
+    dfd = os.open(d, os.O_RDONLY | os.O_DIRECTORY)  # the rename itself
+    try:
+        os.fsync(dfd)
+    finally:
+        os.close(dfd)
 
 
 def _ota_read(path):
@@ -4680,6 +4696,7 @@ class OtaRunner:
         self._stop_reason = None
         self._terminating = False
         self._shutdown = False
+        self._shutdown_at = None
         self._baseline = None
 
     # --- state ---------------------------------------------------------------
@@ -4753,6 +4770,8 @@ class OtaRunner:
         """systemd stops the unit (a shutdown; KillMode=mixed sends this to the
         runner only). A download is stopped, an install is waited for; either
         way the job stays `running`, and the next boot's bridge finishes it."""
+        if not self._shutdown:
+            self._shutdown_at = self.clock()
         self._shutdown = True
 
     def run(self):
@@ -4768,7 +4787,7 @@ class OtaRunner:
             self.ensure_repo()
             os.makedirs(self.cache_dir, exist_ok=True)
             self._refresh_index()
-            self._baseline = self._check_missing()
+            self._baseline = self._take_baseline()
             plan = self._plan()
             if plan["changes"] == 0:
                 log("ota: nothing to install")
@@ -4782,13 +4801,18 @@ class OtaRunner:
                 self._download(plan)
             if self._shutdown:
                 return self._leave_for_next_boot()
+            self._begin_install()
+            db = self._db_id()
             res = self._install()
             if self._shutdown:
-                # apk ran to its end; the restarts would only fight the shutdown.
+                # apk ran to its end; the restarts would only fight the
+                # shutdown, but the boot after it needs every file.
+                self._repair_early_end(res, db)
                 return self._leave_for_next_boot()
             why = _apk_failed(res)
             if why:
-                raise OtaFailed(f"apk upgrade failed: {why}")
+                lost = self._repair_early_end(res, db)
+                raise OtaFailed(f"apk upgrade failed: {why}" + (f"; {lost}" if lost else ""))
             self._repair_missing()
             result = self._result(res)
             self._purge_cache()
@@ -4982,13 +5006,106 @@ class OtaRunner:
         raise OtaFailed(f"the check for missing files gave no verdict (exit {r.returncode}); not rebooting")
 
     def _owed_path(self):
+        """ota-missing.json: {"missing": [[package, path]], and while an
+        install has begun and its files are not checked yet, "unverified":
+        {"kind", "before": [[package, path]]}}."""
         return os.path.join(os.path.dirname(self.job_path), "ota-missing.json")
 
     def _owed(self):
         """Files an earlier job left missing: still this runner's to repair,
         even though they are 'already missing' when the next job starts."""
-        j = _ota_read(self._owed_path()) or {}
-        return {tuple(x) for x in j.get("missing", []) if isinstance(x, list) and len(x) == 2}
+        return set(self._pairs((_ota_read(self._owed_path()) or {}).get("missing")))
+
+    @staticmethod
+    def _pairs(v):
+        """The [package, path] pairs of a list read from disk; anything else in
+        it is dropped, so a damaged record never stops every update."""
+        if not isinstance(v, list):
+            return []
+        return [tuple(x) for x in v if isinstance(x, list) and len(x) == 2 and all(isinstance(s, str) for s in x)]
+
+    def _unverified(self):
+        """The install that began and whose files nobody has checked since (a
+        power cut, a crash, a check without a verdict), or None."""
+        o = (_ota_read(self._owed_path()) or {}).get("unverified")
+        ok = isinstance(o, dict) and o.get("kind") in OTA_KINDS and isinstance(o.get("before"), list)
+        return o if ok else None
+
+    def _judges(self, unverified):
+        """Can this job make up that check? A System update covers every
+        package. A daemons job brings only our daemons up to date: after an
+        interrupted System update the database still describes the old version of
+        everything else, and what those dropped would all look lost."""
+        return self.kind == "system" or unverified["kind"] == self.kind
+
+    def _write_owed(self, missing, unverified):
+        rec = {"missing": [list(m) for m in missing]}
+        if unverified:
+            rec["unverified"] = unverified
+        _ota_write(self._owed_path(), rec)
+
+    def _take_baseline(self):
+        """What was missing before the install, so that _repair_missing can tell
+        what the install lost. After an install that was never checked it is
+        what was missing before THAT one: its losses are on the list now, and
+        taking them for old gaps is how a later job would reboot over them."""
+        found = self._check_missing()
+        o = self._unverified()
+        if not o or not self._judges(o):
+            return found
+        log(f"ota: the files of an earlier {o['kind']} install were never checked; checking them with this one")
+        return self._pairs(o["before"])
+
+    def _begin_install(self):
+        """Record the baseline durably before apk changes a file. Whatever ends
+        this job early, the next one judges by it; _repair_missing closes it.
+        Without the tool (device before r136) nothing counts as missing before,
+        as in _repair_missing: this may be the install that brings it."""
+        o = self._unverified()
+        if o and not self._judges(o):
+            return  # a wider install is still open
+        rec = {"kind": self.kind, "before": [list(m) for m in self._baseline or ()]}
+        if rec == o:
+            return
+        try:
+            self._write_owed(self._owed(), rec)
+        except OSError as e:
+            raise OtaFailed(f"the install could not be recorded ({e}); nothing was changed") from None
+
+    def _db_id(self):
+        try:
+            st = os.stat(OTA_APK_DB)
+        except OSError:
+            return None
+        return st.st_ino, st.st_mtime_ns, st.st_size
+
+    def _committed(self, res, db_before):
+        """Did OUR apk commit? A new database alone is not proof: another apk
+        (nq-kernel-ota registering its package at boot) can commit while ours
+        fails on the lock, but then ours prints no summary."""
+        return self._db_id() != db_before and bool(_APK_SUMMARY.search(res.stdout or ""))
+
+    def _repair_early_end(self, res, db_before):
+        """The job ends here -- a shutdown, or a transaction that committed with
+        an error -- but the next boot, whoever starts it, still needs the files.
+        Returns why it could not make sure, or None. Never raises: the job has
+        its own reason to end.
+
+        Only after a commit: until then the database describes the old packages,
+        and all they dropped would be 'restored' and `apk fix`ed. The record
+        _begin_install left stays open then, for the next job."""
+        if not self._committed(res, db_before):
+            log("ota: apk did not commit the install; the next job checks its files")
+            return None
+        try:
+            self._repair_missing()
+        except OtaFailed as e:
+            log("ota:", e)
+            return str(e)
+        except Exception as e:  # noqa: BLE001 - the job's own ending goes on
+            log("ota: the check for missing files failed:", repr(e))
+            return f"the check for missing files failed ({type(e).__name__}: {e})"
+        return None
 
     def _repair_missing(self):
         """No reboot, and no 'done', while a file this update removed is gone.
@@ -5010,7 +5127,8 @@ class OtaRunner:
         missing the job fails: the Q stays up on what it runs, and nothing
         reboots it. A gap that was there before and is not ours (a file of a
         package the repo no longer carries) is logged, never a reason to fail
-        every job from now on. docs/2026-12-02-udevadm-lost-in-the-bin-merge.md"""
+        every job from now on. A job that ends before it gets here is covered by
+        _repair_early_end and by the record of _begin_install. docs/2026-12-02-udevadm-lost-in-the-bin-merge.md"""
         missing = self._check_missing()
         if missing is None:
             return
@@ -5031,6 +5149,9 @@ class OtaRunner:
             except (OSError, subprocess.SubprocessError) as e:
                 log("ota: nq-apk-restore failed:", e)
             missing = self._check_missing()
+        if ours(missing) and self._shutdown and self.clock() - self._shutdown_at > OTA_SHUTDOWN_FIX_S:
+            # The record stays open: the next job makes this up.
+            raise OtaFailed(f"no time left before the shutdown to fix {len(ours(missing))} missing file(s)")
         if ours(missing):
             pkgs = sorted({pkg for pkg, _ in ours(missing)})
             log("ota: apk fix", " ".join(pkgs))
@@ -5041,7 +5162,8 @@ class OtaRunner:
                 log(f"ota: apk fix exited {res.returncode}")
             missing = self._check_missing()
         bad = ours(missing)
-        _ota_write(self._owed_path(), {"missing": [list(m) for m in bad]})
+        o = self._unverified()
+        self._write_owed(bad, o if o and not self._judges(o) else None)  # judged: closed
         if bad:
             pkgs = " ".join(sorted({pkg for pkg, _ in bad}))
             paths = ", ".join("/" + p for _, p in bad[:3])

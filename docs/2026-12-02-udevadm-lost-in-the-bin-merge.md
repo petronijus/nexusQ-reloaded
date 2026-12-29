@@ -190,8 +190,49 @@ nothing changes: the database is current then, and every missing file counts.
   reinstalls it; the update job does both, a hand-run `apk upgrade` does not.
   The trigger still ends with its one line that points at `--check`.
 - What the trigger no longer does: restore a file that was already missing
-  before the transaction. `nq-apk-restore` by hand does. The update job only
-  logs such a file, see the next section.
+  before the transaction. `nq-apk-restore` by hand does. The update job logs
+  such a file, unless an earlier job lost it (next section).
+
+## 2026-12-28: a job that ends early remembers what it lost (nexusq-control r86)
+
+`OtaRunner.run` left before `_repair_missing` in two places: when a shutdown
+came during the install, and when `_apk_failed` gave a reason although apk had
+committed (a failed trigger). A power cut or a crash of the runner skips it too.
+Nothing was recorded, so the next job found the file gone at its start, took it
+for an old gap, logged it and could reboot. Found by a review of r147, not seen
+on a unit.
+
+- **The baseline is written before the install.** `ota-missing.json` gets
+  `"unverified": {"kind", "before"}` before apk changes a file, and
+  `_repair_missing` removes it when it has a verdict. A job that finds the
+  record open judges by its `before` instead of by what is missing now. That
+  covers every way to end early. If the record cannot be written, the install
+  does not start.
+- **An early end repairs at once.** After a shutdown during the install, or a
+  committed transaction with an error, the runner still checks, restores and, if
+  needed, runs `apk fix`, because the next boot needs the file whoever starts
+  it.
+- **A shutdown leaves time for it.** The cottage's install on 2026-12-23 took
+  19.5 min and the unit's `TimeoutStopSec` was 20 min, after which systemd kills
+  apk. It is 25 min now, under the 30 min of `reboot.target`, and no `apk fix`
+  starts later than 15 min after the shutdown was asked for; the record then
+  stays open for the next job.
+- **Only after a commit.** apk renames a new database over the old one at the
+  end, so the runner compares the file's inode, time and size, and wants apk's
+  summary line (`... in N packages`) as well: another apk can commit while ours
+  fails on the lock, for example `nq-kernel-ota` at boot. Without a commit
+  the database describes the old packages and everything they dropped looks
+  lost; the record then stays open for the next job. Checked with apk 3.0.11 in
+  an Alpine container: the file changes after an install, and after one whose
+  trigger failed; it does not after `--simulate`, an unknown package, a failed
+  download, or apk killed inside a trigger with the new files already on disk.
+  A locked database ends without a summary.
+- **A daemons job leaves an open System record alone.** It upgrades only our
+  daemons, so after an interrupted System update the rest of the database is
+  still old. It never reboots. The next System update closes the record.
+- **The update that brings r86 is not covered:** the old runner runs it, and a
+  record from a runner before r86 does not exist. So a unit takes r86 with the
+  app's App update (a daemons job) first, and a System update after that.
 
 ## Open
 
@@ -199,12 +240,6 @@ nothing changes: the database is current then, and every missing file counts.
 
 - Time the trigger during the first large System update with r147, and replay
   the chroot runs above (systemd-udevd 262 -> 263 with real apk) with it.
-- **The update job can forget a file it lost** (review of r147, from the code
-  and the job's test rig, not seen on a unit). `OtaRunner.run` leaves before
-  `_repair_missing` when a shutdown comes during the install or `_apk_failed`
-  gives a reason, and nothing is written to `ota-missing.json`. The next job
-  then finds the file already gone, takes it for an old gap, logs it and may
-  reboot. The job should record what is missing before both early exits.
 
 - Report upstream (pmaports systemd packaging, or apk-tools' removal of a path
   through a directory symlink), with the chroot reproduction. Ask Petr first.

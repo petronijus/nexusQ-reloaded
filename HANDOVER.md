@@ -76,16 +76,19 @@ order in `PLAN.md`: the Prague Q first, never the cottage Q first.
       database. Fixed in r147 (5.4 s there against a stale database, run by
       hand); not built or published yet. Read how long it takes in the next
       large System update (`/var/log/apk.log`, the job's `stalled`).
-- [ ] **nexusq-control: an update job that ends early can forget a lost file:**
-      after a shutdown during the install, or a failed trigger, the next job
-      takes the missing file for an old gap and may reboot over it. Record it
-      before both early exits (`docs/2026-12-02-udevadm-lost-in-the-bin-merge.md`,
-      Open).
 - [ ] **Publish nexusq-btagent r10:** it turns a reversed Bluetooth link round
       (`docs/2026-12-29-bluetooth-reversed-link.md`). Tested on the host only, not
       built or run on a unit. On the cottage Q afterwards: wake the projector a few
       times, sound each time, and read `direction:` in
       `journalctl -u nexusq-btagent`.
+- [ ] **Publish nexusq-control r86** with device r147: an update that ends
+      early (power cut, shutdown, failed trigger) no longer forgets a file it
+      lost (`docs/2026-12-02-udevadm-lost-in-the-bin-merge.md`). Fixed and
+      tested on the host, not built or run on a unit yet. Each unit: App update
+      first (it brings r86), then the System update. On the Prague Q once:
+      `systemctl stop nexusq-ota@system` during an install, then check that
+      `/var/lib/nexusq/ota/ota-missing.json` has no `unverified` and that the
+      resumed job ends `done`.
 - [ ] **Prague Q:** the direct cable (`eth-direct`, 10.42.0.2) on r138 is
       untested; plug a cable in once and confirm the profile comes up.
 - [ ] **USB OTG keyboard:** never plugged in. OTG adapter + keyboard once:

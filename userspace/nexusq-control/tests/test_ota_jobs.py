@@ -14,6 +14,9 @@ What is pinned:
 - Only the download is ever stopped (a stall, a shutdown); the install is never
   signalled, a shutdown waits for it and leaves the job for the next boot, and
   the runner never returns while apk runs, even when the disk fails under it.
+- Files the transaction lost (nq-apk-restore) are restored before anything can
+  boot without them: also when a trigger failed or a shutdown came, and the next
+  job makes up a check that a power cut or a crash prevented.
 - Room: the download, the growth apk reports and a margin, checked before the
   download starts. The package lists are tried again; a cache that holds lists
   goes on with them.
@@ -27,6 +30,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -72,8 +76,14 @@ FAKE_APK = textwrap.dedent(
             elif kind == "file":  # a package the fetch put in the cache (-o)
                 with open(os.path.join(args[args.index("-o") + 1], arg), "wb") as f:
                     f.write(b"x" * 4096)
+        rc = plan.get(name + "_rc", 0)
+        if name == "install" and plan.get("commit", rc == 0):
+            # The database: a new file renamed over the old one, at the end.
+            with open(plan["db"] + ".new", "w") as f:
+                f.write("new")
+            os.replace(plan["db"] + ".new", plan["db"])
         open(plan["argv_log"] + "." + name + ".finished", "w").close()
-        sys.exit(plan.get(name + "_rc", 0))
+        sys.exit(rc)
 
     if "update" in args:
         n = len(open(plan["argv_log"]).read().count("update") * "x")
@@ -156,7 +166,11 @@ class Rig:
             f.write(f"#!{sys.executable}\n" + FAKE_APK)
         os.chmod(self.apk, os.stat(self.apk).st_mode | stat.S_IEXEC)
         self.plan = os.path.join(self.tmp, "plan.json")
-        full = {"simulate": SIMULATE, "download": DOWNLOAD, "install": INSTALL, "argv_log": self.argv_log}
+        self.db = os.path.join(self.tmp, "installed")
+        with open(self.db, "w") as f:
+            f.write("old")
+        full = {"simulate": SIMULATE, "download": DOWNLOAD, "install": INSTALL}
+        full.update(argv_log=self.argv_log, db=self.db)
         full.update(plan)
         with open(self.plan, "w") as f:
             json.dump(full, f)
@@ -167,6 +181,7 @@ class Rig:
         self.free = free
         self.patches = [
             patch.object(MOD, "APK_BIN", self.apk),
+            patch.object(MOD, "OTA_APK_DB", self.db),
             patch.object(MOD, "THEME_CONF_PATH", os.path.join(self.tmp, "no-theme.json")),
             patch.dict(os.environ, {"FAKE_APK_PLAN": self.plan}),
             patch.object(MOD, "_apk_flagged", lambda: []),
@@ -453,7 +468,7 @@ class TestRunner(unittest.TestCase):
     OLD_GAP = ("ancient-libs", "usr/lib/libgone.so.1")
     REBOOT = ["systemctl", "--no-block", "reboot"]
 
-    def base_change_rig(self, checks, simulate=None):
+    def base_change_rig(self, checks, simulate=None, **plan):
         """A system job that changes musl (so it reboots). Each `nq-apk-restore
         --check` answers with the next of checks: a list of missing (pkg, path),
         or an int exit status with no output (a crash), or an exception."""
@@ -461,7 +476,7 @@ class TestRunner(unittest.TestCase):
             s if "nexusq-control" not in s[1] else ("log", "(2/2) Upgrading musl (1.2.6-r6 -> 1.2.6-r7)")
             for s in INSTALL
         ]
-        kw = {"install": install}
+        kw = {"install": install, **plan}
         if simulate is not None:
             kw["simulate"] = simulate
         r = self.rig(**kw)
@@ -596,6 +611,214 @@ class TestRunner(unittest.TestCase):
         r = self.base_change_rig([1])
         self.assertEqual(r.runner().run(), 1)
         self.assertFalse([a for a in r.apk_calls() if "upgrade" in a and "--simulate" not in a])
+
+    # --- an install that ends before its files are checked (2026-12-28) ------
+    NOTHING_TO_DO = "OK: 2136.8 MiB in 998 packages"
+    BAD_TRIGGER = {
+        "install": [
+            *INSTALL[:-1],
+            ("log", "ERROR: lib/apk/exec/dbus-1.16.2-r1.trigger: exited with error 1"),
+            ("log", "1 error; 2136.8 MiB in 998 packages"),
+        ],
+        "install_rc": 1,
+        "commit": True,
+    }
+
+    def unverified(self, r):
+        return (MOD._ota_read(r.owed) or {}).get("unverified")
+
+    def next_job(self, r, checks, **plan):
+        """Another job on the same unit: the same state directory."""
+        r2 = self.base_change_rig(checks, **plan)
+        r2.job_path, r2.owed = r.job_path, r.owed
+        return r2
+
+    def shut_down_in_the_install(self, runner):
+        orig = runner._install
+
+        def install():
+            res = orig()
+            runner.on_sigterm()
+            return res
+
+        runner._install = install
+
+    def test_a_failed_trigger_does_not_leave_a_lost_file_behind(self):
+        # apk committed, then a trigger failed: the job fails, but whoever
+        # restarts the Q next must not boot without udevadm.
+        r = self.base_change_rig([[], [self.UDEVADM], []], **self.BAD_TRIGGER)
+        self.assertEqual(r.runner().run(), 1)
+        self.assertIn([r.tool], r.cmds)
+        self.assertIn("dbus", r.job()["error"])
+        self.assertNotIn("missing", r.job()["error"])
+        self.assertNotIn(self.REBOOT, r.cmds)
+        self.assertEqual(MOD._ota_read(r.owed), {"missing": []})
+
+    def test_a_file_a_failed_job_could_not_restore_stops_the_next_reboot(self):
+        r = self.base_change_rig([[], [self.UDEVADM]], **self.BAD_TRIGGER)
+        self.assertEqual(r.runner().run(), 1)
+        self.assertIn("dbus", r.job()["error"])
+        self.assertIn("/usr/bin/udevadm", r.job()["error"])
+        r2 = self.next_job(r, [[self.UDEVADM]])
+        self.assertEqual(r2.runner().run(), 1)
+        self.assertNotIn(self.REBOOT, r2.cmds)
+
+    def test_a_shutdown_during_the_install_restores_before_it_goes_on(self):
+        # The boot that follows is the one that needs udevadm.
+        r = self.base_change_rig([[], [self.UDEVADM], []])
+        runner = r.runner()
+        self.shut_down_in_the_install(runner)
+        self.assertEqual(runner.run(), 0)
+        self.assertIn([r.tool], r.cmds)
+        self.assertEqual((r.job()["state"], r.job()["phase"]), ("running", "installing"))
+        self.assertFalse([c for c in r.cmds if c[0] == "systemctl"], "nothing applied during a shutdown")
+
+    def test_a_shutdown_that_could_not_restore_leaves_it_owed(self):
+        r = self.base_change_rig([[], [self.UDEVADM]])
+        runner = r.runner()
+        self.shut_down_in_the_install(runner)
+        self.assertEqual(runner.run(), 0)
+        self.assertEqual(r.job()["state"], "running", "the next boot finishes the job")
+        r2 = self.next_job(r, [[self.UDEVADM]], simulate=self.NOTHING_TO_DO)
+        self.assertEqual(r2.runner(new=False).run(), 1)
+        self.assertIn("/usr/bin/udevadm", r2.job()["error"])
+
+    def test_a_power_cut_in_the_install_does_not_make_its_loss_an_old_gap(self):
+        # Nothing of the runner runs after the cut. The next job starts with
+        # udevadm gone, and must still take it for its own.
+        r = self.base_change_rig([[self.OLD_GAP]])
+        runner = r.runner()
+
+        class PowerCut(BaseException):
+            pass
+
+        def cut():
+            raise PowerCut
+
+        runner._install = cut
+        with self.assertRaises(PowerCut):
+            runner.run()
+        self.assertEqual(self.unverified(r), {"kind": "system", "before": [list(self.OLD_GAP)]})
+        both = [self.OLD_GAP, self.UDEVADM]
+        r2 = self.next_job(r, [both, both, [self.OLD_GAP]])
+        self.assertEqual(r2.runner().run(), 0)
+        self.assertIn([r2.tool], r2.cmds)
+        self.assertEqual(r2.cmds[-1], self.REBOOT, "the old gap does not stop it")
+        self.assertIsNone(self.unverified(r2), "judged: the record is closed")
+
+    def test_a_check_that_gave_no_verdict_is_made_up_by_the_next_job(self):
+        r = self.base_change_rig([[], 1])
+        self.assertEqual(r.runner().run(), 1)
+        self.assertEqual(self.unverified(r), {"kind": "system", "before": []})
+        r2 = self.next_job(r, [[self.UDEVADM]], simulate=self.NOTHING_TO_DO)
+        self.assertEqual(r2.runner().run(), 1)
+        self.assertIn("/usr/bin/udevadm", r2.job()["error"])
+
+    def test_an_install_apk_did_not_commit_is_not_judged_by_the_old_database(self):
+        # The database still describes the old packages: every file the new ones
+        # dropped would look lost, and `apk fix` would reinstall old versions.
+        dropped = [(f"lib{n}", f"usr/lib/lib{n}.so.1") for n in range(100)]
+        r = self.base_change_rig([[], dropped], install_rc=1, commit=False)
+        self.assertEqual(r.runner().run(), 1)
+        self.assertNotIn([r.tool], r.cmds)
+        self.assertEqual(self.fixes(r), [])
+        self.assertEqual(self.unverified(r), {"kind": "system", "before": []}, "left for the next job")
+
+    def test_a_commit_by_another_apk_is_not_taken_for_ours(self):
+        # nq-kernel-ota registers its package at boot, beside a resumed job:
+        # ours fails on the lock while the other one rewrites the database.
+        # The text is apk 3.0.11's.
+        locked = [
+            ("log", "ERROR: Unable to lock database: Resource temporarily unavailable"),
+            ("log", "ERROR: Failed to open apk database: Resource temporarily unavailable"),
+        ]
+        dropped = [("libfoo", "usr/lib/libfoo.so.1")]
+        r = self.base_change_rig([[], dropped], install=locked, install_rc=99, commit=True)
+        self.assertEqual(r.runner().run(), 1)
+        self.assertNotIn([r.tool], r.cmds)
+        self.assertEqual(self.fixes(r), [])
+        self.assertEqual(self.unverified(r), {"kind": "system", "before": []})
+
+    def test_a_unit_without_the_restore_tool_is_recorded_too(self):
+        # An image older than device r136: the update cut short is the one that
+        # brings the tool, and the next job is the first that can look.
+        r = self.base_change_rig([[]])
+        os.unlink(r.tool)
+        runner = r.runner()
+
+        def cut():
+            raise KeyboardInterrupt
+
+        runner._install = cut
+        with self.assertRaises(KeyboardInterrupt):
+            runner.run()
+        self.assertEqual(self.unverified(r), {"kind": "system", "before": []})
+        r2 = self.next_job(r, [[self.UDEVADM]])
+        self.assertEqual(r2.runner().run(), 1)
+        self.assertNotIn(self.REBOOT, r2.cmds)
+
+    def test_a_late_shutdown_does_not_start_an_apk_fix_systemd_would_kill(self):
+        r = self.base_change_rig([[], [self.UDEVADM]])
+        runner = r.runner()
+        now = [0.0]
+        runner.clock = lambda: now[0]
+        orig = runner._install
+
+        def install():
+            res = orig()
+            runner.on_sigterm()
+            now[0] += MOD.OTA_SHUTDOWN_FIX_S + 1  # the rest of a long install
+            return res
+
+        runner._install = install
+        self.assertEqual(runner.run(), 0)
+        self.assertIn([r.tool], r.cmds, "the restore is quick and still runs")
+        self.assertEqual(self.fixes(r), [])
+        self.assertEqual(self.unverified(r), {"kind": "system", "before": []}, "left for the next job")
+
+    def test_the_stop_timeout_fits_the_repair_and_systemd_s_own_limit(self):
+        with open(os.path.join(HERE, "..", "nexusq-ota@.service")) as f:
+            minutes = int(re.search(r"^TimeoutStopSec=(\d+)min$", f.read(), re.M).group(1))
+        self.assertGreaterEqual(minutes * 60, MOD.OTA_SHUTDOWN_FIX_S + 600, "room for an apk fix started at the limit")
+        self.assertLess(minutes, 30, "reboot.target forces the reboot after 30 min")
+
+    def test_a_record_of_another_shape_is_ignored(self):
+        for bad in (None, "x", [[["a"], "b"]], [["one"]], [[1, 2]], {"a": 1}):
+            r = self.base_change_rig([[]])
+            MOD._ota_write(r.owed, {"missing": bad, "unverified": {"kind": "system", "before": bad}})
+            self.assertEqual(r.runner().run(), 0, bad)
+            self.assertEqual(MOD._ota_read(r.owed), {"missing": []})
+
+    def test_a_daemons_job_does_not_judge_an_unfinished_system_install(self):
+        # It upgrades our daemons only: the rest of the database stays old.
+        dropped = [("libfoo", "usr/lib/libfoo.so.1")]
+        r = self.base_change_rig([dropped])
+        record = {"missing": [], "unverified": {"kind": "system", "before": []}}
+        MOD._ota_write(r.owed, record)
+        self.assertEqual(r.runner(kind="daemons").run(), 0)
+        self.assertNotIn([r.tool], r.cmds)
+        self.assertEqual(MOD._ota_read(r.owed), record, "still open for the next System update")
+
+    def test_a_system_job_takes_over_an_unfinished_daemons_install(self):
+        r = self.base_change_rig([[self.UDEVADM], [self.UDEVADM], []])
+        MOD._ota_write(r.owed, {"missing": [], "unverified": {"kind": "daemons", "before": []}})
+        self.assertEqual(r.runner().run(), 0)
+        self.assertIn([r.tool], r.cmds)
+        self.assertEqual(MOD._ota_read(r.owed), {"missing": []})
+
+    def test_an_install_that_cannot_be_recorded_does_not_start(self):
+        r = self.base_change_rig([[]])
+        real = MOD._ota_write
+
+        def failing(path, obj):
+            if path == r.owed:
+                raise OSError(28, "No space left on device")
+            real(path, obj)
+
+        with patch.object(MOD, "_ota_write", failing):
+            self.assertEqual(r.runner().run(), 1)
+        self.assertFalse(r.finished("install"))
+        self.assertIn("nothing was changed", r.job()["error"])
 
     def test_a_daemons_job_reports_what_it_upgraded(self):
         r = self.rig()

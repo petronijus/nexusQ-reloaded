@@ -15,6 +15,20 @@ All notable changes to Nexus Q Reloaded. Format follows
   round (`docs/2026-12-29-bluetooth-reversed-link.md`). A device that is only a
   speaker is left alone.
 
+### Fixed — an update that ends early no longer forgets a file it lost (`nexusq-control` **r86**)
+
+- **The Q does not restart over a file an earlier update lost.** An update that
+  was cut short (a power cut, a shutdown during the install, a failed package
+  trigger) left no note of what it had deleted. The next one took the missing
+  file for an old gap and could restart without it, in the worst case without
+  udev and so without a network. What was missing beforehand is now recorded
+  before the install starts, and the next update judges by that.
+- After a shutdown during the install, or a failed trigger, the lost files are
+  restored at once, before the Q can go down
+  (`docs/2026-12-02-udevadm-lost-in-the-bin-merge.md`).
+- A shutdown waits up to 25 minutes for a running install; it was 20, and the
+  cottage Q's last large one took 19.5.
+
 ### Fixed — a large System update no longer sits at its last step (device **r147**)
 
 - **The check for files apk deleted through a link takes seconds, not minutes.**
