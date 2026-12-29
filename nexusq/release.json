@@ -1,55 +1,55 @@
 {
   "schema": 1,
-  "version": "2.4.0",
-  "date": "2026-12-19",
-  "headline": "Roon plays every track, and AirPlay is steadier",
+  "version": "2.5.0",
+  "date": "2026-12-29",
+  "headline": "One volume everywhere, with finer steps where you listen",
   "items": [
     {
-      "icon": "music",
-      "title": "Roon plays 44.1 kHz tracks",
-      "text": "CD rips and most Tidal and Qobuz tracks could be silent. If one still is, switch Roon off and on once. Thanks to Eric Saletel."
-    },
-    {
       "icon": "sound",
-      "title": "Steadier AirPlay",
-      "text": "AirPlay no longer drops out again and again while it plays. A short dropout can still happen in the first seconds."
+      "title": "Finer steps at low volume",
+      "text": "The numbers changed: the old 14 % is now 25 %, 50 % is 75 %. Your Q stays as loud as it was. Adjust automations that set a fixed number."
     },
     {
-      "icon": "new",
-      "title": "Sendspin for Music Assistant",
-      "text": "Music Assistant can play to the Q over its own protocol. Off at first: switch it on in the app. Contributed by Jarrett V."
+      "icon": "music",
+      "title": "Spotify follows the dome",
+      "text": "Turn the Q down on the dome and the Spotify app knows it. Its next step no longer makes the Q louder first."
     },
     {
-      "icon": "security",
-      "title": "A safer AirPlay player",
-      "text": "A malformed AirPlay stream can no longer crash the player."
+      "icon": "bluetooth",
+      "title": "Bluetooth volume keys work",
+      "text": "The volume keys of a phone or projector move the Q's own volume, and the dome moves theirs."
+    },
+    {
+      "icon": "lights",
+      "title": "The ring shows the real volume",
+      "text": "It lights up to the level the Q is at, whatever changed it, and a fast turn loses no steps."
     },
     {
       "icon": "fix",
-      "title": "Settings that survive a flash",
-      "text": "If one saved setting can't be restored after a flash, the others, such as Wi-Fi and the name, are still kept."
+      "title": "Safer, quicker updates",
+      "text": "An update cut short by a power cut repairs what it lost, and a large one no longer seems stuck at its last step."
     }
   ],
   "packages": {
-    "nexusq-control": "0.1.0-r83",
-    "nexusqd": "0.1.0-r28",
-    "nexusq-btagent": "0.1.0-r8",
+    "nexusq-control": "0.1.0-r86",
+    "nexusqd": "0.1.0-r29",
+    "nexusq-btagent": "0.1.0-r10",
     "nexusq-setupd": "0.1.0-r9",
     "nexusq-setup": "0.1.0-r3",
-    "nexusq-mqtt": "0.1.0-r20",
-    "nexusq-alsa-vol": "0.1.0-r1",
+    "nexusq-mqtt": "0.1.0-r21",
+    "nexusq-alsa-vol": "0.1.0-r3",
     "nexusq-kernel-ota": "0.1.0-r12",
     "nexusq-rootfs-ab": "0.1.0-r7",
-    "device-google-steelhead": "1.0-r142",
-    "device-google-steelhead-nonfree-firmware": "1.0-r142",
+    "device-google-steelhead": "1.0-r147",
+    "device-google-steelhead-nonfree-firmware": "1.0-r147",
     "firmware-google-steelhead": "1-r3",
     "speexdsp": "1.2.1-r100",
     "shairport-sync": "5.5.2-r103",
     "alsa-utils": "1.2.16-r101",
     "alsa-utils-systemd": "1.2.16-r101",
     "alsa-utils-udev": "1.2.16-r101",
-    "librespot": "0.8.0-r101",
-    "nexusq-sgx": "1.17.4948957-r1",
+    "librespot": "0.8.0-r102",
+    "nexusq-sgx": "1.17.4948957-r2",
     "nexusq-sgx-mesa": "24.0.9-r0",
     "sendspin-cli": "1.0.1-r0"
   }
