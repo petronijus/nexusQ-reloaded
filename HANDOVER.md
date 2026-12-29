@@ -11,18 +11,33 @@ what was still open in them is below.
 
 ---
 
-## State of the units — 2026-12-13
+## State of the units — 2026-12-29
 
 | | Prague Q (`steelhead`, cable `nexusq.home.arpa` = 192.168.20.230) | Cottage Q (`nexus-q-sumperak`, cottage LAN only) |
 |---|---|---|
-| release | **v2.4.0** image (slot b, 2026-12-19) + the volume curve and the ring's overlay (device r146, control r85, alsa-vol r2, mqtt r21, nexusqd r29) by `apk add` 2026-12-28 (full diag `nq-captures/20261228-110358/`), librespot r102 and alsa-vol r3 by `apk add` 2026-12-29 (full diag clean, `nq-captures/20261229-122259/`); before it device r144, control r84, btagent r9 by `apk add` 2026-12-26 (not rebooted since; full diag `nq-captures/20261226-190326/`); before it **v2.3.0**: device r139, control r80, mqtt r20 and kernel-ota r12 by `apk add` 2026-12-13 (the same builds the repo carries); before it v2.2.0 by a System update 2026-12-04 (device r138, control r76, systemd 263); before it v2.1.2 + its first OTA job (2026-11-15 23:00: 254 packages, apk-tools 3.0.9, systemd 262.2) with control r73, mqtt r18, rootfs-ab r7 by hand; device r133 and librespot 0.8.0-r100 by hand 2026-11-16 18:52 (full diag clean, `nq-captures/20261116-185433/`); device r134 by `apk add` 2026-11-22 14:23; rootfs slot B committed | device r146, control r85, mqtt r21, nexusqd r29 by `apk add` 2026-12-28, librespot r102 and alsa-vol r3 2026-12-29 (full diag `nq-captures/20261229-122300/`, clean but for the GPU clock the old kernel sets); before it device r144, control r84, btagent r9 by `apk add` 2026-12-26; before it r142 / r83 by a System update 2026-12-23; before it v2.1.2, upgraded 2026-11-14 from r117 (the upgrade the 600 s timeout cut, then finished by hand) |
+| release | **v2.5.0** image: rootfs in A/B slot a (committed 2026-12-29 18:43, full diag clean, `nq-captures/20261229-185119/`); slot b holds v2.4.0 brought to the same packages by an App and a System update the same day (full diag `nq-captures/20261229-164720/`) | v2.1.2 image, upgraded by packages: device r146, control r85, mqtt r21, nexusqd r29, librespot r102, alsa-vol r3, btagent r9 (2026-12-28 and 29, full diag `nq-captures/20261229-122300/`, clean but for the GPU clock the old kernel sets); its App and System update to v2.5.0 are due |
 | kernel | 6.18.48-r34 by `nq-kernel-ota` 2026-12-13 (eth0 keeps `f8:8f:ca:20:3e:97`; full diag clean, `nq-captures/20261213-223319/`) | 6.18.48-r17 (read 2026-12-26); wants r34 through `nq-kernel-ota` |
 | reach | cable (Kea reservation, Wi-Fi switched off in the app while it is in), USB gadget `172.16.43.1`, eth-direct `10.42.0.2` | only from the cottage LAN; the Tailscale hop wants a password not in 1Password |
 
-**v2.4.0 (2026-12-19): the next full release** (image, OTA repo): device r142,
+**v2.5.0 (2026-12-29): the current full release** (image, OTA repo): device r147,
+`nexusq-control` r86, `nexusqd` r29, `nexusq-btagent` r10, `nexusq-mqtt` r21,
+`nexusq-alsa-vol` r3, `librespot` r102, `nexusq-sgx` r2 (CHANGELOG `[2.5.0]`); the
+kernel (r34) and the app (1.29.0) do not change. Tried on the Prague Q as an owner's
+unit takes it (App update, then a System update stopped on purpose,
+`docs/2026-12-02-udevadm-lost-in-the-bin-merge.md`), then the image itself in slot a.
+The slot was written from the draft release's asset, downloaded by the Q: over ssh
+from the cottage it goes through a Tailscale relay at 0.5 MB/s.
+
+- [ ] **Cottage Q:** the App update, then the System update, when nothing plays.
+- [ ] **A resumed update leaves its download cache** (233 MiB on the Prague Q) until
+      the next update that installs something: `run()` in nexusq-control returns before
+      `_purge_cache()` when nothing is left to install. Next control revision, with a test.
+- [ ] **Prague Q's cable had no address** from 2026-12-26 until the reboot of
+      2026-12-29, though it was plugged in and carried the link; Wi-Fi served it. Find why.
+
+**v2.4.0 (2026-12-19)** (image, OTA repo): device r142,
 `nexusq-control` r83, `shairport-sync` 5.5.2-r103, `sendspin-cli` 1.0.1-r0; the
-kernel (r34) and the app (1.29.0) do not change. The cottage Q takes it in place
-of v2.3.1, in the order of its section below. The Prague Q runs the v2.4.0 image: rootfs
+kernel (r34) and the app (1.29.0) do not change. The Prague Q ran the v2.4.0 image: rootfs
 in A/B slot b (committed 2026-12-19 22:48, written over ssh with
 `scripts/deploy-rootfs-slot.sh`, root's `authorized_keys` copied in by hand);
 full diag clean (`nq-captures/20261219-224956/`) except the CPU peaking at
@@ -71,27 +86,13 @@ order in `PLAN.md`: the Prague Q first, never the cottage Q first.
       systemd 263 and wpa_supplicant 2.12 at once; r137/r138 cover both.
       Done 2026-12-23: updated to device r142 / control r83, rebooted by
       itself, `nq-apk-restore --check` clean afterwards.
-- [ ] **Publish device r147:** `nq-apk-restore --trigger` took about 7 min at
-      the end of the cottage Q's update (2026-12-23), before apk wrote its
-      database. Fixed in r147 (5.4 s there against a stale database, run by
-      hand); not built or published yet. Read how long it takes in the next
-      large System update (`/var/log/apk.log`, the job's `stalled`).
-- [ ] **Publish librespot r102 and nexusq-alsa-vol r3:** Spotify hears about the
-      dome (`docs/2026-12-29-spotify-hears-the-dome.md`). Both units have them by
-      `apk add`; the OTA repo does not yet.
-- [ ] **Publish nexusq-btagent r10:** it turns a reversed Bluetooth link round
-      (`docs/2026-12-29-bluetooth-reversed-link.md`). Tested on the host only, not
-      built or run on a unit. On the cottage Q afterwards: wake the projector a few
-      times, sound each time, and read `direction:` in
+- [x] **Published with v2.5.0** (2026-12-29): device r147 (the trigger took about 5 s of
+      a 204-change System update, about 7 min before), control r86, librespot r102,
+      alsa-vol r3, btagent r10.
+- [ ] **Bluetooth link the wrong way round** (`docs/2026-12-29-bluetooth-reversed-link.md`):
+      btagent r10 is tested on the host only. On the cottage Q after its update: wake the
+      projector a few times, sound each time, and read `direction:` in
       `journalctl -u nexusq-btagent`.
-- [ ] **Publish nexusq-control r86** with device r147: an update that ends
-      early (power cut, shutdown, failed trigger) no longer forgets a file it
-      lost (`docs/2026-12-02-udevadm-lost-in-the-bin-merge.md`). Fixed and
-      tested on the host, not built or run on a unit yet. Each unit: App update
-      first (it brings r86), then the System update. On the Prague Q once:
-      `systemctl stop nexusq-ota@system` during an install, then check that
-      `/var/lib/nexusq/ota/ota-missing.json` has no `unverified` and that the
-      resumed job ends `done`.
 - [ ] **Prague Q:** the direct cable (`eth-direct`, 10.42.0.2) on r138 is
       untested; plug a cable in once and confirm the profile comes up.
 - [ ] **USB OTG keyboard:** never plugged in. OTG adapter + keyboard once:

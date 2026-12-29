@@ -6,6 +6,16 @@ All notable changes to Nexus Q Reloaded. Format follows
 
 ## [Unreleased]
 
+## [2.5.0] — 2026-12-29 — One volume everywhere, finer where you listen
+
+Device r147, `nexusq-control` r86, `nexusqd` r29, `nexusq-btagent` r10,
+`nexusq-mqtt` r21, `nexusq-alsa-vol` r3, `librespot` 0.8.0-r102 and
+`nexusq-sgx` r2. The kernel stays 6.18.48-r34, the app 1.29.0.
+
+**The volume numbers mean something else now:** the old 14 % is 25 %, the old
+50 % is 75 %. A Q keeps its loudness through the update; a Home Assistant
+automation that sets a fixed number needs a new one.
+
 ### Fixed — the Spotify app follows the dome (`librespot` **r102**, `nexusq-alsa-vol` **r3**)
 
 - **Turning the volume down on the Q and then in Spotify no longer makes it louder
@@ -120,6 +130,19 @@ All notable changes to Nexus Q Reloaded. Format follows
   reported as answering but refusing the login (exit 3), not as dead. `--try` now
   refuses a slot without root's `authorized_keys` unless `--keyless` is given: a
   healthy trial commits itself and would leave the unit without ssh access.
+
+### Changed — the image is on Python 3.15 (`docker-build.sh`)
+
+- **The base system brings Python 3.15.3** (3.14 before), to a flashed image and
+  through the System update alike. The Q's daemons were compiled and their imports
+  resolved with the image's own python, and the host tests now run on 3.15.
+- **The build no longer calls a healthy image broken.** Its last check looked for
+  `libpython3.14` by name and refused the first image after Alpine's move. It now
+  takes the name from the installed python.
+- **A build that fails after its packages can be taken up again:**
+  `NEXUSQ_RESUME=1` keeps the packages of the last full build if every input file
+  and every package is byte for byte what that build recorded, and refuses
+  otherwise. Four minutes instead of two hours on the MacBook.
 
 ## [2.4.0] — 2026-12-19 — Roon's silent tracks, steadier AirPlay, Sendspin
 

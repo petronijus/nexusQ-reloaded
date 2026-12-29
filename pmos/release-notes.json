@@ -1,33 +1,33 @@
 {
   "schema": 1,
-  "version": "2.4.0",
-  "date": "2026-12-19",
-  "headline": "Roon plays every track, and AirPlay is steadier",
+  "version": "2.5.0",
+  "date": "2026-12-29",
+  "headline": "One volume everywhere, with finer steps where you listen",
   "items": [
     {
-      "icon": "music",
-      "title": "Roon plays 44.1 kHz tracks",
-      "text": "CD rips and most Tidal and Qobuz tracks could be silent. If one still is, switch Roon off and on once. Thanks to Eric Saletel."
-    },
-    {
       "icon": "sound",
-      "title": "Steadier AirPlay",
-      "text": "AirPlay no longer drops out again and again while it plays. A short dropout can still happen in the first seconds."
+      "title": "Finer steps at low volume",
+      "text": "The numbers changed: the old 14 % is now 25 %, 50 % is 75 %. Your Q stays as loud as it was. Adjust automations that set a fixed number."
     },
     {
-      "icon": "new",
-      "title": "Sendspin for Music Assistant",
-      "text": "Music Assistant can play to the Q over its own protocol. Off at first: switch it on in the app. Contributed by Jarrett V."
+      "icon": "music",
+      "title": "Spotify follows the dome",
+      "text": "Turn the Q down on the dome and the Spotify app knows it. Its next step no longer makes the Q louder first."
     },
     {
-      "icon": "security",
-      "title": "A safer AirPlay player",
-      "text": "A malformed AirPlay stream can no longer crash the player."
+      "icon": "bluetooth",
+      "title": "Bluetooth volume keys work",
+      "text": "The volume keys of a phone or projector move the Q's own volume, and the dome moves theirs."
+    },
+    {
+      "icon": "lights",
+      "title": "The ring shows the real volume",
+      "text": "It lights up to the level the Q is at, whatever changed it, and a fast turn loses no steps."
     },
     {
       "icon": "fix",
-      "title": "Settings that survive a flash",
-      "text": "If one saved setting can't be restored after a flash, the others, such as Wi-Fi and the name, are still kept."
+      "title": "Safer, quicker updates",
+      "text": "An update cut short by a power cut repairs what it lost, and a large one no longer seems stuck at its last step."
     }
   ]
 }

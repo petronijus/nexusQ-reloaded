@@ -234,12 +234,34 @@ on a unit.
   record from a runner before r86 does not exist. So a unit takes r86 with the
   app's App update (a daemons job) first, and a System update after that.
 
+## 2026-12-29: r147 and r86 on the Prague Q
+
+The v2.5.0 packages from a local signed repository, as an owner's unit takes them:
+
+1. The App update (a daemons job) brought r86 in 2 min; `ota-missing.json` was
+   `{"missing":[]}` afterwards.
+2. The System update, 204 changes (systemd 263-r0 to r1, musl, Python 3.14 to 3.15),
+   was stopped with `systemctl stop nexusq-ota@system` at its 20th package. The record
+   on disk then read `"unverified":{"kind":"system","before":[]}`.
+3. apk ran to its end (16:30:29 to 16:36:57). r147's trigger took about 5 s of it, the
+   runner's own check about 7 s. The record was closed (`{"missing":[]}`) before the
+   unit's stop was, 6 min 35 s after the request.
+4. The bridge resumed the job by itself (attempt 2): nothing left to install, `done`.
+   `nq-apk-restore --check` clean, `/etc/apk/world` unchanged.
+5. A reboot: back in under a minute, no failed unit, full diag without a fault of
+   the update (`nq-captures/20261229-164720/`).
+
+No file was lost this time, so the repair itself still has only its tests behind it.
+
 ## Open
 
 - Why the loss reproduced in the chroot and not on the Prague Q.
 
-- Time the trigger during the first large System update with r147, and replay
-  the chroot runs above (systemd-udevd 262 -> 263 with real apk) with it.
+- Replay the chroot runs above (systemd-udevd 262 -> 263 with real apk) with r147.
+- A resumed job that finds nothing left to install does not clear the job's
+  download cache: 233 MiB stayed in `/var/cache/nexusq-ota` after the trial above,
+  until the next update that installs something. `run()` returns from its
+  "nothing to install" branch before `_purge_cache()`. Older than r86.
 
 - Report upstream (pmaports systemd packaging, or apk-tools' removal of a path
   through a directory symlink), with the chroot reproduction. Ask Petr first.
