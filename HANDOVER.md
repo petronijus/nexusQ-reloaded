@@ -34,9 +34,9 @@ from the cottage it goes through a Tailscale relay at 0.5 MB/s.
       twice on 2026-12-29 (projector), `could not tell the sender the volume: ... Socket
       not connected`, 3 s before the link was ready, and nothing tries again. The hold that keeps
       the Q from taking the sender's remembered level is also 3 s, from the same moment, so a
-      level named later would move the Q. Not seen for certain (9 % became 17 % within 15 s,
-      which may have been the remote). Retry the write when the transport is ready and start
-      the hold there (`BluetoothVolumeFollow`).
+      level named later would move the Q. Not seen happening: that evening's 9 % to 17 % was
+      Petr on the remote, so the keys work on v2.5.0 after a reboot. Retry the write when the
+      transport is ready and start the hold there (`BluetoothVolumeFollow`).
 - [ ] **A resumed update leaves its download cache** (233 MiB on the Prague Q) until
       the next update that installs something: `run()` in nexusq-control returns before
       `_purge_cache()` when nothing is left to install. Next control revision, with a test.
