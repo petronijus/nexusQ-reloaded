@@ -6,6 +6,15 @@ All notable changes to Nexus Q Reloaded. Format follows
 
 ## [Unreleased]
 
+### Fixed — a projector that connects as the Q's speaker is turned round (`nexusq-btagent` **r10**)
+
+- **A Bluetooth link the wrong way round no longer stays silent.** BlueZ 5.88
+  connects every profile of a device that has no audio after 2 s, and could end up
+  with the Q playing into the projector instead of the projector into the Q: both
+  said "connected" and nothing was heard. The agent now notices and turns the link
+  round (`docs/2026-12-29-bluetooth-reversed-link.md`). A device that is only a
+  speaker is left alone.
+
 ### Fixed — a large System update no longer sits at its last step (device **r147**)
 
 - **The check for files apk deleted through a link takes seconds, not minutes.**

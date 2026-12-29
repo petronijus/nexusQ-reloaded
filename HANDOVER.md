@@ -81,6 +81,11 @@ order in `PLAN.md`: the Prague Q first, never the cottage Q first.
       takes the missing file for an old gap and may reboot over it. Record it
       before both early exits (`docs/2026-12-02-udevadm-lost-in-the-bin-merge.md`,
       Open).
+- [ ] **Publish nexusq-btagent r10:** it turns a reversed Bluetooth link round
+      (`docs/2026-12-29-bluetooth-reversed-link.md`). Tested on the host only, not
+      built or run on a unit. On the cottage Q afterwards: wake the projector a few
+      times, sound each time, and read `direction:` in
+      `journalctl -u nexusq-btagent`.
 - [ ] **Prague Q:** the direct cable (`eth-direct`, 10.42.0.2) on r138 is
       untested; plug a cable in once and confirm the profile comes up.
 - [ ] **USB OTG keyboard:** never plugged in. OTG adapter + keyboard once:

@@ -56,6 +56,10 @@ BlueZ's default `[Policy] ReconnectUUIDs` contains Audio Sink (0000110b). The
 trigger now sets the list without it. The Q has no use for it: Bluetooth
 speakers are not one of its outputs.
 
+**Corrected 2026-12-29:** it came back on 2026-12-28 with this fix in place. The
+list is read after a lost link only; the call is BlueZ 5.88's own fallback, which
+ignores it (`docs/2026-12-29-bluetooth-reversed-link.md`).
+
 The collision itself could not be reproduced on purpose. What was verified is
 the ordinary reconnect, twice (below).
 

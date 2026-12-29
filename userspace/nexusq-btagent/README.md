@@ -202,6 +202,15 @@ killed mid-window. Verified 2026-07-15: `openWindow(30)` → open at t+10/t+20,
   `NoInputNoOutput` agent — **no typed passkey**; HID works end to end
   (`/dev/uhid` → `/dev/input/event*`).
 
+## Which way a stream runs (r10)
+
+A projector or a TV can be a Bluetooth source and a speaker, and so can the Q, so
+a link can come up with the Q playing into the projector: connected and silent.
+`StreamDirection` turns such a link round. It leaves a device that is only a
+speaker alone, never calls back one that has disconnected, and stops after 4
+attempts in 5 minutes. The journal lines start with `direction:`. Cause and
+evidence: `../../docs/2026-12-29-bluetooth-reversed-link.md`.
+
 ## LED ownership
 
 `nexusq-setupd` drives the ring while setup runs (its own blue spin, plus

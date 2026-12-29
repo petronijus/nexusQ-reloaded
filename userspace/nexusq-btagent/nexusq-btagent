@@ -97,8 +97,10 @@ PROPS_IFACE = "org.freedesktop.DBus.Properties"
 OBJMGR_IFACE = "org.freedesktop.DBus.ObjectManager"
 TRANSPORT_IFACE = "org.bluez.MediaTransport1"
 # MediaTransport1.UUID names OUR end of the stream: Audio Sink = a peer plays
-# into the Q. (0000110a would be the Q playing into someone else's speaker.)
+# into the Q, Audio Source = the Q plays into the peer. Device1's UUIDs and
+# profile calls name the PEER's end, so there the two swap.
 A2DP_SINK_UUID = "0000110b-0000-1000-8000-00805f9b34fb"
+A2DP_SOURCE_UUID = "0000110a-0000-1000-8000-00805f9b34fb"
 AGENT_PATH = "/org/nexusq/btagent"
 AGENT_CAPABILITY = "NoInputNoOutput"
 
@@ -232,6 +234,119 @@ class PeerVolume:
         self.level = level
         self._own.append((level, self.clock()))
         return True
+
+
+class StreamDirection:
+    """Turns a link round when the Q ended up playing INTO a device that is
+    there to play into the Q.
+
+    A projector or a TV is an A2DP source and a sink, and so is the Q (PulseAudio
+    registers both ends and has no switch for it), so either direction is a valid
+    link. BlueZ 5.88 can pick the wrong one by itself: 2 s after a bonded device
+    connects without audio it connects every profile the device has, and when the
+    first (the device as the source) collides with the device's own attempt, it
+    goes on to the next, the device as a speaker. The link then looks healthy and
+    is silent (docs/2026-12-29-bluetooth-reversed-link.md).
+
+    A device that is only a speaker is left alone, and one that has disconnected
+    is never called back.
+
+    `device(dev)` -> (connected, uuids); `disconnect` and `connect`
+    `(dev, uuid, done, failed)` are asynchronous; `later(seconds, fn)`."""
+
+    # BlueZ refuses a profile call while it is still working through its own
+    # list. Below the kernel's 2 s, after which it drops a link with no channel.
+    SETTLE_S = 1
+    RETRY_S = 3
+    # Per device: a peer that insists on being the speaker must not be fought
+    # for ever.
+    TRIES = 4
+    WINDOW_S = 300
+
+    def __init__(self, device, disconnect, connect, later, clock=time.monotonic):
+        self.device, self.disconnect, self.connect = device, disconnect, connect
+        self.later, self.clock = later, clock
+        self.streams = {}  # transport path -> (device path, UUID of our end)
+        self._turning = set()  # devices with an attempt under way
+        self._spent = {}  # device path -> when its recent attempts were made
+
+    def added(self, path, dev, uuid):
+        dev, uuid = str(dev), str(uuid).lower()
+        self.streams[str(path)] = (dev, uuid)
+        if uuid == A2DP_SOURCE_UUID and dev not in self._turning:
+            self._turning.add(dev)
+            self.later(self.SETTLE_S, lambda: self._turn(dev))
+
+    def removed(self, path):
+        self.streams.pop(str(path), None)
+
+    def reset(self):
+        """bluetoothd is gone and its streams with it. An attempt under way ends
+        by itself: it finds no device."""
+        self.streams.clear()
+
+    def _has(self, dev, uuid):
+        return (dev, uuid) in self.streams.values()
+
+    def _reachable(self, dev):
+        """The peer's UUIDs, or None once it is not connected any more."""
+        try:
+            connected, uuids = self.device(dev)
+        except Exception as e:  # noqa: BLE001 — a device BlueZ has forgotten
+            log("direction: cannot read", dev, e)
+            return None
+        return [str(u).lower() for u in uuids] if connected else None
+
+    def _spend(self, dev):
+        now = self.clock()
+        spent = [t for t in self._spent.get(dev, ()) if now - t < self.WINDOW_S]
+        self._spent[dev] = spent
+        if len(spent) >= self.TRIES:
+            return False
+        spent.append(now)
+        return True
+
+    def _end(self, dev, why=None):
+        self._turning.discard(dev)
+        if why:
+            log(f"direction: {dev} {why}")
+
+    def _again(self, dev, error):
+        log(f"direction: {dev} not turned yet:", error)
+        self.later(self.RETRY_S, lambda: self._turn(dev))
+
+    def _turn(self, dev):
+        outward = self._has(dev, A2DP_SOURCE_UUID)
+        if not outward and self._has(dev, A2DP_SINK_UUID):
+            return self._end(dev, "plays into the Q")
+        uuids = self._reachable(dev)
+        if uuids is None:
+            return self._end(dev, "has disconnected")
+        if A2DP_SOURCE_UUID not in uuids:
+            return self._end(dev)  # a speaker: this is its only direction
+        if not self._spend(dev):
+            return self._end(dev, f"left as it is after {self.TRIES} attempts")
+        if not outward:
+            return self._call(dev)
+        log(f"direction: the Q plays into {dev}; turning the link round")
+        self.disconnect(
+            dev,
+            A2DP_SINK_UUID,
+            lambda: self.later(self.SETTLE_S, lambda: self._call(dev)),
+            lambda e: self._again(dev, e),
+        )
+
+    def _call(self, dev):
+        if self._has(dev, A2DP_SINK_UUID):
+            return self._turn(dev)  # it came by itself meanwhile
+        if self._reachable(dev) is None:
+            return self._end(dev, "has disconnected")
+        self.connect(
+            dev,
+            A2DP_SOURCE_UUID,
+            lambda: self.later(self.SETTLE_S, lambda: self._turn(dev)),
+            lambda e: self._again(dev, e),
+        )
 
 
 def setupd_active(cgroup=None):
@@ -400,6 +515,12 @@ def _run():
             self.peer = PeerVolume(
                 lambda event, level: hook_send({"kind": "bt_volume", "event": event, "level": level})
             )
+            self.direction = StreamDirection(
+                self._device_state,
+                lambda *a: self._profile_call("DisconnectProfile", *a),
+                lambda *a: self._profile_call("ConnectProfile", *a),
+                self._later,
+            )
 
         def _bluez(self, path):
             """A proxy for a BlueZ object, built WITHOUT introspection.
@@ -553,10 +674,12 @@ def _run():
             if t is not None:
                 level = t.get("Volume")
                 self.peer.added(path, t.get("UUID", ""), None if level is None else int(level))
+                self.direction.added(path, t.get("Device", ""), t.get("UUID", ""))
 
         def _on_ifaces_removed(self, path, ifaces):
             if TRANSPORT_IFACE in ifaces:
                 self.peer.removed(path)
+                self.direction.removed(path)
 
         def _on_transport_props(self, iface, changed, invalidated, path=None):
             if "Volume" in changed:
@@ -571,6 +694,27 @@ def _run():
             for path, ifaces in objs.items():
                 self._on_ifaces_added(path, ifaces)
 
+        # --- which way a stream runs (StreamDirection) ----------------------
+        def _device_state(self, dev):
+            return (
+                bool(self._get("Connected", path=dev, iface=DEVICE_IFACE)),
+                self._get("UUIDs", path=dev, iface=DEVICE_IFACE),
+            )
+
+        def _profile_call(self, method, dev, uuid, done, failed):
+            # Asynchronous: either call takes seconds, and our own Agent1 may be
+            # asked to authorize the profile while it runs.
+            dbus.Interface(self._bluez(dev), DEVICE_IFACE).get_dbus_method(method)(
+                uuid, signature="s", reply_handler=done, error_handler=failed, timeout=30
+            )
+
+        def _later(self, seconds, fn):
+            def once():
+                fn()
+                return False
+
+            GLib.timeout_add_seconds(seconds, once)
+
         def _put_volume(self, path, level):
             self._set("Volume", dbus.UInt16(level), path=path, iface=TRANSPORT_IFACE)
 
@@ -578,6 +722,7 @@ def _run():
             if not new:
                 if self.peer.path is not None:
                     self.peer.removed(self.peer.path)
+                self.direction.reset()
                 log("bluetoothd went away; agent dropped")
                 self.registered = False
                 self.owns_led = False  # ring state is meaningless with no adapter

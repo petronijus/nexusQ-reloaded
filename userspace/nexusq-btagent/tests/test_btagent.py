@@ -269,6 +269,7 @@ class TestBluezProxiesSkipIntrospection(unittest.TestCase):
             'am.RegisterAgent(AGENT_PATH, AGENT_CAPABILITY, signature="os")',
             'am.RequestDefaultAgent(AGENT_PATH, signature="o")',
             'signature="o")',
+            'uuid, signature="s", reply_handler=done',
         ):
             self.assertIn(needle, self.src)
         # RemoveDevice is split over two lines; check the call and its signature
@@ -361,6 +362,166 @@ class TestPeerVolume(unittest.TestCase):
 
     def test_a_missing_bridge_is_not_fatal(self):
         self.assertFalse(self.mod.hook_send({"kind": "bt_volume"}, "/nonexistent/x.sock"))
+
+
+class TestStreamDirection(unittest.TestCase):
+    """A projector is an A2DP source and a sink. On 2026-12-28 BlueZ connected
+    the cottage one as the Q's speaker: a healthy link, and silence."""
+
+    DEV = "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF"
+    OUT, IN = DEV + "/sep2/fd0", DEV + "/sep1/fd0"
+
+    def setUp(self):
+        self.mod = load_daemon()
+        self.mod.log = lambda *a: None
+        self.SRC, self.SNK = self.mod.A2DP_SOURCE_UUID, self.mod.A2DP_SINK_UUID
+        self.now, self.timers, self.calls = 0.0, [], []
+        self.connected, self.uuids = True, [self.SRC, self.SNK]
+        self.errors = []  # what the next calls fail with; empty = they succeed
+        self.d = self.mod.StreamDirection(
+            self.device, self.disconnect, self.connect, self.later, clock=lambda: self.now
+        )
+
+    # A BlueZ that does what it is told: the calls add and remove the streams.
+    def device(self, dev):
+        if self.uuids is None:
+            raise RuntimeError("UnknownObject")
+        return self.connected, self.uuids
+
+    def disconnect(self, dev, uuid, done, failed):
+        self.calls.append(("disconnect", uuid))
+        if self.errors:
+            return failed(self.errors.pop(0))
+        self.d.removed(self.OUT)
+        done()
+
+    def connect(self, dev, uuid, done, failed):
+        self.calls.append(("connect", uuid))
+        if self.errors:
+            return failed(self.errors.pop(0))
+        self.d.added(self.IN, self.DEV, self.SNK)
+        done()
+
+    def later(self, seconds, fn):
+        self.timers.append((self.now + seconds, fn))
+
+    def run_timers(self, limit=50):
+        while self.timers:
+            limit -= 1
+            self.assertGreater(limit, 0, "it never stops")
+            self.timers.sort(key=lambda t: t[0])
+            self.now, fn = self.timers.pop(0)
+            fn()
+
+    def reversed_link(self):
+        self.d.added(self.OUT, self.DEV, self.SRC)
+
+    def test_a_reversed_link_is_turned_round(self):
+        self.reversed_link()
+        self.run_timers()
+        # Device1 names the peer's end: drop it as a sink, call it as a source.
+        self.assertEqual(self.calls, [("disconnect", self.SNK), ("connect", self.SRC)])
+        self.assertEqual(self.d.streams, {self.IN: (self.DEV, self.SNK)})
+
+    def test_a_stream_into_the_q_is_left_alone(self):
+        self.d.added(self.IN, self.DEV, self.SNK)
+        self.run_timers()
+        self.assertEqual(self.calls, [])
+
+    def test_a_speaker_is_left_alone(self):
+        self.uuids = [self.SNK]
+        self.reversed_link()
+        self.run_timers()
+        self.assertEqual(self.calls, [])
+
+    def test_a_link_that_came_right_by_itself_is_left_alone(self):
+        self.reversed_link()
+        self.d.removed(self.OUT)
+        self.d.added(self.IN, self.DEV, self.SNK)
+        self.run_timers()
+        self.assertEqual(self.calls, [])
+
+    def test_with_both_directions_up_only_the_outward_one_goes(self):
+        self.d.added(self.IN, self.DEV, self.SNK)
+        self.reversed_link()
+        self.run_timers()
+        self.assertEqual(self.calls, [("disconnect", self.SNK)])
+
+    def test_a_device_that_left_is_not_called_back(self):
+        self.reversed_link()
+        self.connected = False
+        self.run_timers()
+        self.assertEqual(self.calls, [])
+
+    def test_a_device_that_leaves_between_the_two_calls_is_not_called_back(self):
+        self.reversed_link()
+        disconnect = self.d.disconnect
+
+        def and_leave(*a):
+            disconnect(*a)
+            self.connected = False
+
+        self.d.disconnect = and_leave
+        self.run_timers()
+        self.assertEqual(self.calls, [("disconnect", self.SNK)])
+
+    def test_a_busy_bluez_is_asked_again(self):
+        self.errors = ["InProgress"]
+        self.reversed_link()
+        self.run_timers()
+        self.assertEqual(self.calls, [("disconnect", self.SNK), ("disconnect", self.SNK), ("connect", self.SRC)])
+
+    def test_a_failed_call_in_is_repeated_without_a_second_disconnect(self):
+        self.reversed_link()
+        connect = self.d.connect
+
+        def busy_once(*a):
+            self.errors = ["busy"] if len(self.calls) == 1 else []
+            connect(*a)
+
+        self.d.connect = busy_once
+        self.run_timers()
+        self.assertEqual(self.calls, [("disconnect", self.SNK), ("connect", self.SRC), ("connect", self.SRC)])
+
+    def test_it_gives_up_and_the_next_connection_later_gets_a_fresh_start(self):
+        self.errors = ["no"] * 99
+        self.reversed_link()
+        self.run_timers()
+        self.assertEqual(len(self.calls), self.mod.StreamDirection.TRIES)
+        self.reversed_link()  # at once: still spent
+        self.run_timers()
+        self.assertEqual(len(self.calls), self.mod.StreamDirection.TRIES)
+        self.now += self.mod.StreamDirection.WINDOW_S
+        self.errors, self.calls = [], []
+        self.reversed_link()
+        self.run_timers()
+        self.assertEqual(self.calls, [("disconnect", self.SNK), ("connect", self.SRC)])
+
+    def test_a_peer_that_keeps_turning_it_back_is_not_fought_for_ever(self):
+        connect = self.d.connect
+
+        def and_turn_back(*a):
+            connect(*a)
+            self.d.removed(self.IN)
+            self.reversed_link()
+
+        self.d.connect = and_turn_back
+        self.reversed_link()
+        self.run_timers()
+        self.assertEqual(self.calls.count(("disconnect", self.SNK)), self.mod.StreamDirection.TRIES)
+
+    def test_a_second_signal_does_not_start_a_second_attempt(self):
+        self.reversed_link()
+        self.reversed_link()
+        self.run_timers()
+        self.assertEqual(self.calls, [("disconnect", self.SNK), ("connect", self.SRC)])
+
+    def test_bluetoothd_going_away_ends_it(self):
+        self.reversed_link()
+        self.d.reset()
+        self.uuids = None
+        self.run_timers()
+        self.assertEqual((self.calls, self.d.streams), ([], {}))
 
 
 if __name__ == "__main__":
