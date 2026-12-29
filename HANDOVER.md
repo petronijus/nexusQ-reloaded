@@ -15,7 +15,7 @@ what was still open in them is below.
 
 | | Prague Q (`steelhead`, cable `nexusq.home.arpa` = 192.168.20.230) | Cottage Q (`nexus-q-sumperak`, cottage LAN only) |
 |---|---|---|
-| release | **v2.5.0** image: rootfs in A/B slot a (committed 2026-12-29 18:43, full diag clean, `nq-captures/20261229-185119/`); slot b holds v2.4.0 brought to the same packages by an App and a System update the same day (full diag `nq-captures/20261229-164720/`) | v2.1.2 image, upgraded by packages: device r146, control r85, mqtt r21, nexusqd r29, librespot r102, alsa-vol r3, btagent r9 (2026-12-28 and 29, full diag `nq-captures/20261229-122300/`, clean but for the GPU clock the old kernel sets); its App and System update to v2.5.0 are due |
+| release | **v2.5.0** image: rootfs in A/B slot a (committed 2026-12-29 18:43, full diag clean, `nq-captures/20261229-185119/`); slot b holds v2.4.0 brought to the same packages by an App and a System update the same day (full diag `nq-captures/20261229-164720/`) | v2.1.2 image, upgraded by packages to **v2.5.0** from the published repo 2026-12-29 (App update 2 min, System update 153 packages in 12 min, rebooted by itself; `nq-apk-restore --check` clean, full diag `nq-captures/20261229-191808/`, clean but for the GPU clock the old kernel sets) |
 | kernel | 6.18.48-r34 by `nq-kernel-ota` 2026-12-13 (eth0 keeps `f8:8f:ca:20:3e:97`; full diag clean, `nq-captures/20261213-223319/`) | 6.18.48-r17 (read 2026-12-26); wants r34 through `nq-kernel-ota` |
 | reach | cable (Kea reservation, Wi-Fi switched off in the app while it is in), USB gadget `172.16.43.1`, eth-direct `10.42.0.2` | only from the cottage LAN; the Tailscale hop wants a password not in 1Password |
 
@@ -28,7 +28,15 @@ unit takes it (App update, then a System update stopped on purpose,
 The slot was written from the draft release's asset, downloaded by the Q: over ssh
 from the cottage it goes through a Tailscale relay at 0.5 MB/s.
 
-- [ ] **Cottage Q:** the App update, then the System update, when nothing plays.
+- [x] **Both units on v2.5.0 from the published repo** (2026-12-29). The Prague Q's own
+      System update on the new image: one Alpine package, 56 s.
+- [ ] **A Bluetooth sender is not told the Q's level as it connects:** on the cottage Q,
+      twice on 2026-12-29 (projector), `could not tell the sender the volume: ... Socket
+      not connected`, 3 s before the link was ready, and nothing tries again. The hold that keeps
+      the Q from taking the sender's remembered level is also 3 s, from the same moment, so a
+      level named later would move the Q. Not seen for certain (9 % became 17 % within 15 s,
+      which may have been the remote). Retry the write when the transport is ready and start
+      the hold there (`BluetoothVolumeFollow`).
 - [ ] **A resumed update leaves its download cache** (233 MiB on the Prague Q) until
       the next update that installs something: `run()` in nexusq-control returns before
       `_purge_cache()` when nothing is left to install. Next control revision, with a test.
@@ -90,9 +98,9 @@ order in `PLAN.md`: the Prague Q first, never the cottage Q first.
       a 204-change System update, about 7 min before), control r86, librespot r102,
       alsa-vol r3, btagent r10.
 - [ ] **Bluetooth link the wrong way round** (`docs/2026-12-29-bluetooth-reversed-link.md`):
-      btagent r10 is tested on the host only. On the cottage Q after its update: wake the
-      projector a few times, sound each time, and read `direction:` in
-      `journalctl -u nexusq-btagent`.
+      btagent r10 has turned a link round on the host only. The projector connected the
+      right way both times after the cottage Q's update (2026-12-29), with sound. Look for
+      `direction:` in `journalctl -u nexusq-btagent` there after some days.
 - [ ] **Prague Q:** the direct cable (`eth-direct`, 10.42.0.2) on r138 is
       untested; plug a cable in once and confirm the profile comes up.
 - [ ] **USB OTG keyboard:** never plugged in. OTG adapter + keyboard once:
@@ -127,8 +135,8 @@ order in `PLAN.md`: the Prague Q first, never the cottage Q first.
       without a fault of theirs (`nq-captures/20261226-233344/`; its `gpu_clock`
       warning is the old kernel, below). The hand-made copies are in the trash.
 - [ ] **Bluetooth volume after that reboot, and on the new curve:** the projector
-      was off both times. The next time it plays, check that remote and Q still
-      move together, and whether a press (about 0.5 dB) is too small a step.
+      was off both times. On v2.5.0 (2026-12-29) both stood at 17 % after a change.
+      Open: whether a press (about 0.5 dB) is too small a step.
 - [ ] **`default.pa` and `main.conf` stay old on upgrades:** our trigger edits
       them, so apk leaves each new version as `.apk-new` (seen on this unit; the
       fault avahi's file had until r143). Merge them the same way.
