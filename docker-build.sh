@@ -515,8 +515,9 @@ cp "$SRC"/pmos/alsa-utils/*.patch                         "$ALSAUTILS_DIR/"
 echo "  Installed: alsa-utils (alsaloop scheduler override -> main/alsa-utils)"
 
 # librespot: the same kind of OVERRIDE — Alpine's build plus upstream's open
-# fixes for a dropped Spotify connection (PR #1871, #1787) and ours for the
-# volume every Spirc starts with (0007). See pmos/librespot/APKBUILD; its upstream base is
+# fixes for a dropped Spotify connection (PR #1871, #1787) and for a volume
+# changed outside librespot (PR #1851), and ours for the volume every Spirc
+# starts with (0007). See pmos/librespot/APKBUILD; its upstream base is
 # kept current by scripts/check-overrides.py, run at the top of this script.
 LIBRESPOT_DIR="$PMAPORTS/main/librespot"
 mkdir -p "$LIBRESPOT_DIR"

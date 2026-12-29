@@ -6,7 +6,8 @@
   path, the GitHub repo, the release the patches were taken for and the heads
   of the carried pull requests.
 
-Why the override exists: `docs/2026-11-14-spotify-connection-drop.md`.
+Why the override exists: `docs/2026-11-14-spotify-connection-drop.md`, and for
+#1851 `docs/2026-12-29-spotify-hears-the-dome.md`.
 
 ## When `check-overrides` says so
 
@@ -26,10 +27,11 @@ Why the override exists: `docs/2026-11-14-spotify-connection-drop.md`.
 ```sh
 git clone https://github.com/librespot-org/librespot && cd librespot
 git checkout -B nq v0.8.0
-git fetch origin pull/1871/head:pr1871 pull/1787/head:pr1787
+git fetch origin pull/1871/head:pr1871 pull/1787/head:pr1787 pull/1851/head:pr1851
 git cherry-pick -x $(git rev-list --reverse "$(git merge-base origin/dev pr1871)..pr1871")
 git cherry-pick -x $(git rev-list --reverse "$(git merge-base origin/dev pr1787)..pr1787")
 git am /path/to/pmos/librespot/0007-*.patch
+git cherry-pick -x $(git rev-list --reverse "$(git merge-base origin/dev pr1851)..pr1851")
 cargo test --workspace --features alsa-backend
 git format-patch --no-signature --zero-commit -o /path/to/pmos/librespot v0.8.0..HEAD
 ```
@@ -37,4 +39,5 @@ git format-patch --no-signature --zero-commit -o /path/to/pmos/librespot v0.8.0.
 Conflicts seen on 0.8.0: `CHANGELOG.md` (keep ours), core's
 `[dev-dependencies]` (tokio with `test-util`, no `[lints]`), and
 `Session::shutdown()`, where #1871 adds `self.audio_key().shutdown();` and
-#1787 `self.dealer().shutdown();` — keep both, in that order.
+#1787 `self.dealer().shutdown();` — keep both, in that order. In `Spirc::new()`,
+#1851 sits next to dev's `emit_set_queue_events`: drop that line, keep #1851's.

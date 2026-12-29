@@ -9,7 +9,7 @@
 # docs/2026-12-28-volume-curve.md.
 pkgname=nexusq-alsa-vol
 pkgver=0.1.0
-pkgrel=2
+pkgrel=3
 pkgdesc="Nexus Q: the one volume and its curve (nexusq-volume, ALSA control nexusq_vol)"
 url="https://github.com/petronijus/nexusQ-reloaded"
 arch="armv7"

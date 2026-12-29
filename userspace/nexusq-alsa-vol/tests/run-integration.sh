@@ -35,16 +35,21 @@ install -Dm644 60-nexusq-vol.conf /etc/alsa/conf.d/60-nexusq-vol.conf
 cc -O2 -Wall -Wextra -Werror -I. -o /w/test_player_mappings tests/test_player_mappings.c \
 	$(pkg-config --cflags --libs alsa libpulse) -lm
 
+cat >/w/pa-start.sh <<'EOF'
+pulseaudio -D --exit-idle-time=-1 -n \
+	-L "module-null-sink sink_name=first" -L module-native-protocol-unix \
+	--log-target=stderr 2>/tmp/pa.log
+for i in $(seq 50); do pactl info >/dev/null 2>&1 && break; sleep 0.1; done
+pactl set-default-sink first
+EOF
+
 # PulseAudio refuses to run as root outside system mode: a user, like the Q's.
 adduser -D -u 10000 t >/dev/null
 chown -R t /w
 su t -s /bin/sh -c '
 	export XDG_RUNTIME_DIR=/tmp/xdg; mkdir -p $XDG_RUNTIME_DIR
-	pulseaudio -D --exit-idle-time=-1 -n \
-		-L "module-null-sink sink_name=first" -L module-native-protocol-unix \
-		--log-target=stderr 2>/tmp/pa.log
-	for i in $(seq 50); do pactl info >/dev/null 2>&1 && break; sleep 0.1; done
-	pactl set-default-sink first
+	export PA_START=/w/pa-start.sh   # the test restarts it
+	sh $PA_START
 	pactl set-sink-volume first 50%
 	/w/test_player_mappings
 '

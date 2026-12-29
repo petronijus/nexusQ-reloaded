@@ -2,8 +2,8 @@
 # Based on Alpine's testing/librespot (Carlo Landmeter, Patrycja Rosa);
 # their APKBUILD is kept verbatim in upstream/APKBUILD.alpine.
 #
-# librespot 0.8.0 with upstream's open fixes for a dropped Spotify connection —
-# an override of Alpine's package.
+# librespot 0.8.0 with upstream's open fixes for a dropped Spotify connection and
+# for a volume changed outside it — an override of Alpine's package.
 #
 # WHY (2026-11-14, the cottage Q, docs/2026-11-14-spotify-connection-drop.md):
 # Spotify's access point closed the session's connection at 17:05:52, as it
@@ -29,10 +29,15 @@
 #             program's --initial-volume (r100: only a rebuilt one; r101: the
 #             first one too, which a Discovery login builds minutes after the
 #             start). To be offered upstream.
+#  0008       PR #1851 (open, head 784c2abcce): the volume changed outside
+#             librespot (the dome, Home Assistant, a remote) is reported to
+#             Spotify. Without it the Spotify app kept the level it had last set
+#             and its next step jumped back to it (docs/2026-12-29-spotify-hears-the-dome.md).
 # Applied to v0.8.0 they conflicted only in CHANGELOG.md (dropped), core's
-# dev-dependencies (tokio "test-util" for #1871's tests, without dev's [lints])
-# and one line of Session::shutdown(), where both PRs add a call: both are kept,
-# as #1871 asks.
+# dev-dependencies (tokio "test-util" for #1871's tests, without dev's [lints]),
+# one line of Session::shutdown(), where #1871 and #1787 both add a call (both are
+# kept, as #1871 asks), and one line of Spirc::new() next to #1851's, which only
+# dev has (emit_set_queue_events; left out).
 #
 # Everything else is Alpine's build, flag for flag — except the -openrc
 # subpackage, its initd/confd and the pre-install that creates a `librespot`
@@ -49,8 +54,8 @@
 pkgname=librespot
 pkgver=0.8.0
 # Alpine ships -r0. Kept far above it on purpose; see the warning above.
-pkgrel=101
-pkgdesc="Open Source Spotify client library (Nexus Q build: survives a dropped Spotify connection)"
+pkgrel=102
+pkgdesc="Open Source Spotify client library (Nexus Q build: survives a dropped Spotify connection, reports the Q's volume)"
 url="https://github.com/librespot-org/librespot"
 arch="all !s390x !riscv64" # limited by cargo
 license="MIT"
@@ -63,6 +68,7 @@ source="librespot-$pkgver.tar.gz::https://github.com/librespot-org/librespot/arc
 	0005-main-create-a-new-session-on-a-discovery-login-inste.patch
 	0006-core-end-the-dealer-s-subscriptions-when-the-session.patch
 	0007-main-every-Spirc-takes-the-mixer-s-current-volume.patch
+	0008-playback-connect-report-Alsa-mixer-volume-changes-ma.patch
 	"
 # !check: as Alpine's (their note: "no test suite"). The patched tree's tests
 # run on a host with `cargo test --workspace` (pmos/librespot/upstream/README.md).
@@ -92,6 +98,11 @@ build() {
 	grep -q 'connect_config.initial_volume = mixer.volume();' src/main.rs \
 		&& ! grep -q 'spirc_started' src/main.rs || {
 		echo "librespot: a Spirc still sets the volume of the program start (0007 missing)" >&2
+		return 1
+	}
+	grep -q 'self.handle_mixer_volume_changed(volume)' connect/src/spirc.rs \
+		&& grep -q 'fn watch_events' playback/src/mixer/alsamixer.rs || {
+		echo "librespot: a volume changed outside librespot is not reported (PR #1851 missing)" >&2
 		return 1
 	}
 

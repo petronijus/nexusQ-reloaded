@@ -25,7 +25,8 @@
  * the curve is nexusq_vol_curve.h, shared with the nexusq-volume command.
  *
  * Cost at idle: nothing. PulseAudio pushes sink changes; the plugin only
- * subscribes when a client asks for events, and never polls.
+ * subscribes when a client asks for events, and never polls. While PulseAudio is
+ * down it tries once a second to get a listening client its events back.
  *
  * Configuration (asound.conf):
  *     ctl.nexusq_vol { type nexusq_vol }
@@ -57,6 +58,9 @@
 #define VOL_NAME "Master Playback Volume"
 enum { KEY_VOL = 0, N_KEYS = 1 };
 
+/* How often a listening client's lost connection is tried again. */
+#define RETRY_USEC PA_USEC_PER_SEC
+
 /* Mute below the first step, 0 dB at RAW_MAX, linear in amplitude between. */
 static const unsigned int vol_tlv[] = {
 	SND_CTL_TLVT_DB_LINEAR, 2 * sizeof(unsigned int),
@@ -78,6 +82,10 @@ typedef struct {
 	int subscribed;
 	int efd;                /* poll_fd: readable while `updated` is set */
 
+	/* a subscribed client sleeps in poll: nothing but us can reconnect it */
+	pa_time_event *retry;   /* armed while its connection is down */
+	int by_retry;           /* `ctx` was made by the retry: it finishes by itself */
+
 	/* the result of the info request in flight */
 	int info_ok;
 	pa_cvolume cv;
@@ -85,10 +93,17 @@ typedef struct {
 
 /* --- PulseAudio plumbing -------------------------------------------------- */
 
+static void retry_later(nqv_t *q);
+static void resume_events(nqv_t *q);
+
 static void ctx_state_cb(pa_context *c, void *u)
 {
 	nqv_t *q = u;
-	(void)c;
+	pa_context_state_t s = pa_context_get_state(c);
+	if (s == PA_CONTEXT_READY && q->by_retry)
+		resume_events(q);
+	else if (!PA_CONTEXT_IS_GOOD(s) && q->subscribed)
+		retry_later(q);
 	pa_threaded_mainloop_signal(q->ml, 0);
 }
 
@@ -178,12 +193,71 @@ static void disconnect(nqv_t *q)
 	}
 }
 
-static int do_subscribe(nqv_t *q)
+static pa_operation *request_events(nqv_t *q)
 {
 	pa_context_set_subscribe_callback(q->ctx, event_cb, q);
-	pa_operation *o = pa_context_subscribe(q->ctx,
+	return pa_context_subscribe(q->ctx,
 		PA_SUBSCRIPTION_MASK_SINK | PA_SUBSCRIPTION_MASK_SERVER, success_cb, q);
-	return wait_op(q, o);
+}
+
+static int do_subscribe(nqv_t *q)
+{
+	return wait_op(q, request_events(q));
+}
+
+static int start_connecting(nqv_t *q, int by_retry)
+{
+	disconnect(q);
+	q->by_retry = by_retry;
+	q->ctx = pa_context_new(pa_threaded_mainloop_get_api(q->ml), "nexusq-vol");
+	if (!q->ctx)
+		return -ENOMEM;
+	pa_context_set_state_callback(q->ctx, ctx_state_cb, q);
+	/* never start a PulseAudio of our own while the real one is restarting */
+	if (pa_context_connect(q->ctx, q->server, PA_CONTEXT_NOAUTOSPAWN, NULL) < 0) {
+		disconnect(q);
+		return -ECONNREFUSED;
+	}
+	return 0;
+}
+
+/* --- a subscribed client survives a PulseAudio restart ---------------------
+ * A client that reads or writes reconnects as it does so (ensure_connected).
+ * One that only listens, as librespot's mixer watcher does, sleeps in poll and
+ * would never hear anything again. These run on the mainloop thread, where
+ * nothing may wait. */
+
+static void retry_cb(pa_mainloop_api *api, pa_time_event *e, const struct timeval *tv, void *u)
+{
+	nqv_t *q = u;
+	(void)tv;
+	api->time_free(e);
+	q->retry = NULL;
+	/* gone, back already, or a client's own call is connecting right now (its
+	 * failure arms the next retry) */
+	if (!q->subscribed || (q->ctx && PA_CONTEXT_IS_GOOD(pa_context_get_state(q->ctx))))
+		return;
+	if (start_connecting(q, 1) < 0)
+		retry_later(q);
+}
+
+static void retry_later(nqv_t *q)
+{
+	if (q->retry)
+		return;
+	pa_mainloop_api *api = pa_threaded_mainloop_get_api(q->ml);
+	struct timeval tv;
+	pa_timeval_add(pa_gettimeofday(&tv), RETRY_USEC);
+	q->retry = api->time_new(api, &tv, retry_cb, q);
+}
+
+static void resume_events(nqv_t *q)
+{
+	pa_operation *o = request_events(q);
+	if (o)
+		pa_operation_unref(o);
+	/* and what moved meanwhile: compared with the picture from before */
+	event_cb(q->ctx, 0, 0, q);
 }
 
 /* Connected and ready, reconnecting once if PulseAudio went away (restarted,
@@ -192,14 +266,11 @@ static int ensure_connected(nqv_t *q)
 {
 	if (q->ctx && pa_context_get_state(q->ctx) == PA_CONTEXT_READY)
 		return 0;
-	disconnect(q);
-	q->ctx = pa_context_new(pa_threaded_mainloop_get_api(q->ml), "nexusq-vol");
-	if (!q->ctx)
-		return -ENOMEM;
-	pa_context_set_state_callback(q->ctx, ctx_state_cb, q);
-	if (pa_context_connect(q->ctx, q->server, PA_CONTEXT_NOFLAGS, NULL) < 0) {
-		disconnect(q);
-		return -ECONNREFUSED;
+	int err = start_connecting(q, 0);
+	if (err < 0) {
+		if (q->subscribed)
+			retry_later(q);
+		return err;
 	}
 	for (;;) {
 		pa_context_state_t s = pa_context_get_state(q->ctx);
@@ -394,6 +465,9 @@ static void nqv_free(nqv_t *q)
 {
 	if (q->ml) {
 		pa_threaded_mainloop_lock(q->ml);
+		q->subscribed = 0;
+		if (q->retry)
+			pa_threaded_mainloop_get_api(q->ml)->time_free(q->retry);
 		disconnect(q);
 		pa_threaded_mainloop_unlock(q->ml);
 		pa_threaded_mainloop_stop(q->ml);

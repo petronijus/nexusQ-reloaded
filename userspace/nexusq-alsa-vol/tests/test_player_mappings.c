@@ -10,7 +10,8 @@
  *     changes nothing (librespot re-reads the mixer at every play);
  *   - there is no switch, so librespot never touches PulseAudio's mute: not
  *     at start (it unmutes any switch it finds), not at Spotify 0;
- *   - the control follows the default sink; events arrive.
+ *   - the control follows the default sink; events arrive, also after a
+ *     PulseAudio restart.
  * The volume is read and set with nexusq-volume, the way the rest of the Q does,
  * and the levels themselves are checked against PulseAudio's own figures. */
 #include <alsa/asoundlib.h>
@@ -126,6 +127,24 @@ static unsigned int librespot_read(double db_range)
 	return (unsigned int)(v * 65535.0);
 }
 
+/* Did the control report a change within `ms`? */
+static int heard(snd_ctl_t *ctl, int ms)
+{
+	struct pollfd pfd[4];
+	int nfd = snd_ctl_poll_descriptors(ctl, pfd, 4);
+	int got = 0;
+	for (int t = 0; t < ms / 100 && !got; t++) {
+		if (poll(pfd, nfd, 100) > 0) {
+			snd_ctl_event_t *ev;
+			snd_ctl_event_alloca(&ev);
+			while (snd_ctl_read(ctl, ev) > 0)
+				if (snd_ctl_event_elem_get_mask(ev) & SND_CTL_EVENT_MASK_VALUE)
+					got = 1;
+		}
+	}
+	return got;
+}
+
 int main(void)
 {
 	snd_mixer_t *mixer;
@@ -223,19 +242,16 @@ int main(void)
 	CHECK(snd_ctl_open(&ctl, DEV, 0) == 0);
 	CHECK(snd_ctl_subscribe_events(ctl, 1) == 0);
 	sh("pactl set-sink-volume @DEFAULT_SINK@ 33%");
-	struct pollfd pfd[4];
-	int nfd = snd_ctl_poll_descriptors(ctl, pfd, 4);
-	int got = 0;
-	for (int t = 0; t < 20 && !got; t++) {
-		if (poll(pfd, nfd, 100) > 0) {
-			snd_ctl_event_t *ev;
-			snd_ctl_event_alloca(&ev);
-			while (snd_ctl_read(ctl, ev) > 0)
-				if (snd_ctl_event_elem_get_mask(ev) & SND_CTL_EVENT_MASK_VALUE)
-					got = 1;
-		}
-	}
-	CHECK(got);
+	CHECK(heard(ctl, 2000));
+	/* ...and still does after PulseAudio was restarted under it, although the
+	 * client only listens: once for the level that differs now, then for a
+	 * change made after that */
+	CHECK(sh("pulseaudio -k; sleep 1.5; sh \"$PA_START\"") == 0);
+	CHECK(heard(ctl, 4000));
+	while (heard(ctl, 300))
+		;
+	sh("nexusq-volume set 45");
+	CHECK(heard(ctl, 2000));
 	/* our own write is not echoed back to us as news */
 	snd_ctl_elem_value_t *val;
 	snd_ctl_elem_value_alloca(&val);

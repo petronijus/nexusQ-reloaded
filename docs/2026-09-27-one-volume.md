@@ -62,11 +62,12 @@ therefore an exact `DB_LINEAR` and equals PulseAudio's own dB,
   The launcher reads the sink with `pulse_volume_percent` (`nq-pulse.sh`) and
   refuses to start if it cannot. Any number given there is SET, and a guess of
   100 would be the loudest mistake available.
-- Q → Spotify: librespot has no local control interface, but `handle_play`
-  re-reads the mixer (`self.mixer.volume()`) at every play. The knob and Home
-  Assistant therefore reach the Spotify apps then. The app also mirrors its own
-  slider to the Web API on release (`PUT /me/player/volume`). It never does so in
-  answer to an event, so nothing rings.
+- Q → Spotify (**until librespot r102**; since then it reports every change,
+  `docs/2026-12-29-spotify-hears-the-dome.md`): librespot has no local control
+  interface, but `handle_play` re-reads the mixer (`self.mixer.volume()`) at every
+  play. The knob and Home Assistant therefore reach the Spotify apps then. The app
+  also mirrors its own slider to the Web API on release (`PUT /me/player/volume`).
+  It never does so in answer to an event, so nothing rings.
 
 ## shairport-sync
 

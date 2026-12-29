@@ -85,7 +85,7 @@ millibel truncation, `set_playback_dB` with Floor) and checks:
 - reading back gives N %, and the re-set at every play changes nothing;
 - the knob's changes read back in dB;
 - a muted Q stays muted;
-- events arrive;
+- events arrive, also after a PulseAudio restart;
 - the control follows a new default sink.
 
 Dependencies install on each run. A local image saves that:

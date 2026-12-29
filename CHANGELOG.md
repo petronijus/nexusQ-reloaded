@@ -6,6 +6,16 @@ All notable changes to Nexus Q Reloaded. Format follows
 
 ## [Unreleased]
 
+### Fixed — the Spotify app follows the dome (`librespot` **r102**, `nexusq-alsa-vol` **r3**)
+
+- **Turning the volume down on the Q and then in Spotify no longer makes it louder
+  first.** The Spotify app kept the level it had last set and stepped from there.
+  librespot now tells Spotify about every change made elsewhere: the dome, Home
+  Assistant, the app, a remote. It takes about half a second after the last one
+  (upstream's open PR #1851, `docs/2026-12-29-spotify-hears-the-dome.md`).
+- The `nexusq_vol` control gets a listening player its changes back after
+  PulseAudio was restarted.
+
 ### Fixed — a projector that connects as the Q's speaker is turned round (`nexusq-btagent` **r10**)
 
 - **A Bluetooth link the wrong way round no longer stays silent.** BlueZ 5.88
