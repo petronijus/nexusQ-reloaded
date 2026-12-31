@@ -14,8 +14,8 @@ patched.
 
 ```
 Spotify slider ─▶ librespot ─┐                    ┌─▶ PulseAudio default sink ─▶ amp
-                             ├─▶ ctl.nexusq_vol ──┤
-iPhone slider ─▶ shairport ──┘   "Master"         │
+iPhone slider ─▶ shairport ──┼─▶ ctl.nexusq_vol ──┤
+Music Assistant ▶ sendspin ──┘   "Master"         │
 app / knob / Home Assistant ─────────────────────▶┘
 ```
 
@@ -65,6 +65,9 @@ follows:
   "Master"; }`. The sender's slider spans the top `volume_range_db` (60 dB, so
   10–100 %) through shairport's standard curve. The iPhone's half-way point is
   the app's 50 %.
+- sendspin-cli (Music Assistant's Sendspin player, off by default):
+  `--alsa-mixer nexusq_vol:Master --alsa-mixer-curve cubic`, set in
+  `sendspin-nexusq`.
 
 Cost at idle: nothing. PulseAudio pushes sink changes, and the plugin
 subscribes only when a client asks for events.

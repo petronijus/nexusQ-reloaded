@@ -7,7 +7,7 @@ the work out to the subsystems that already run on the device:
 | Concern | Backend |
 |---|---|
 | audio output | PulseAudio default sink via `pactl` — `set-default-sink` + `move-sink-input` for every stream (input-agnostic); class-D amp toggled for safety. PA runs in the uid-10000 `user` session, reached from root with `PULSE_SERVER`/`PULSE_COOKIE` |
-| volume / mute | `pactl set-sink-volume`/`set-sink-mute` on the **active output's** PA sink (input-agnostic, follows the output) |
+| volume / mute | level through `nexusq-volume` (`../nexusq-alsa-vol/`, the Q's dB curve, r85), mute through `pactl set-sink-mute`, both on the **active output's** PA sink (input-agnostic, follows the output) |
 | one volume with a Bluetooth sender _(2026-12-26, r84)_ | `BluetoothVolumeFollow`: `nexusq-btagent` reports the sender's AVRCP level on `/run/nexusq-control.sock` (`kind: bt_volume`) and writes ours back (`setPeerVolume`). The level named on connect is answered, not taken; nothing is followed unless PulseAudio runs with `avrcp_absolute_volume=0`. `tests/test_bt_volume.py`; `../../docs/2026-12-26-bluetooth-one-volume.md` |
 | LED ring on/off + schedule _(2026-09-22, r52)_ | `setRing` / `setRingSchedule` / `getRing`, the `Ring` class: nexusqd `dark 0\|1` (re-asserted every 30 s), `/etc/nexusq/ring.json`, the schedule waits for timesyncd. `companion/PROTOCOL.md` §4 "LED ring on/off"; `tests/test_ring.py` |
 | brightness + ambient _(2026-09-23, r53)_ | `setBrightness` (now persistent, `/etc/nexusq/brightness.json`) / `setAmbient` / `getAmbient`, the `Brightness` class: the slider is the maximum, the level follows the sun's elevation at the Q's time-zone location (`sun_elevation`, NOAA; `zone_location` from tzdata's `zone.tab`), set when it next changes (the scheduler sleeps until then, at most 30 min) and re-asserted on the ring's 30 s beat (r57). `companion/PROTOCOL.md` §4 "Ambient brightness"; `tests/test_ambient.py` (solar maths checked against the seasons and Prague's published sunrise/sunset) |
@@ -20,8 +20,8 @@ the work out to the subsystems that already run on the device:
 | setup re-entry _(2026-07-13, r9)_ | `startSetupMode` method: arms `/run/nexusq-setup.force` + `systemctl start nexusq-setupd.service` (re-provisioning while already on WiFi); every failure shape maps to error `unavailable`. See `../nexusq-setupd/` + `../../companion/PROTOCOL.md` §8 |
 | **Bluetooth** _(2026-07-15, r10)_ | **`nexusq-btagent`'s control socket** `/run/nexusq-btagent.sock` (0600, newline-JSON) — this daemon is **stdlib-only by standing rule** and cannot speak D-Bus, so **all** of it forwards: `startPairing`/`stopPairing`/`getPairingState`, `startBtScan`/`stopBtScan`/`listBtScanResults`, `pairBtDevice`/`removePairedDevice`/`connectBtDevice`/`disconnectBtDevice`, `listPairedDevices`; events `pairingChanged`, `pairedDevicesChanged`. btagent's error codes already speak this protocol (`not_found`/`pair_failed`/`unavailable`/`unknown_method`) and pass through; an unreachable socket = `unavailable`. See `../nexusq-btagent/` + PROTOCOL §9 |
 | **HDMI desktop on demand** _(2026-07-15, r10)_ | `setDesktop {on}` / `getDesktop` → `systemctl start/stop/is-active **tinydm.service**`; event `desktopChanged`. See PROTOCOL §10 |
-| **OTA — App update (daemons)** _(2026-08-02, r17→r20)_ | `checkNexusUpdate` / `installNexusUpdate` → `apk update`/`upgrade` the four daemons from the signed GitHub-Pages repo (`pmos@local` key, baked). LED-narrated: mute-LED amber `mblink` = available (since r63 also for a pending release, `UpdateLed`); determinate ring `progress` bar while installing; green on success; changed daemons (incl. this bridge) restart off-thread. `_nexus_install_lock` → `Err "busy"` on a concurrent install. See PROTOCOL §12a |
-| **OTA — full System** _(2026-08-02, r21→r25)_ | `checkSystemUpdate` / `installSystemUpdate` → the "apt upgrade" of the whole appliance: `apk upgrade --available` for every package **minus the kernel** (`linux-google-steelhead`), + the running `uname -r` read-only. `_apk_changed()` parses **stdout+stderr** (apk logs upgrades to stderr); **reboots** when base libc/init churns (musl/systemd/kmod/eudev/busybox/openrc); narrates with the **indeterminate `spin`** (not the bar). Same install lock. _(r36, 2026-09-05)_ the restart tail is a pure `_systemctl_plan(daemons, systemd_changed)`: **`daemon-reexec` first when the transaction touched `systemd`/`systemd-*`** (`_systemd_changed`; `postmarketos-base-systemd` & co. do not count) — a freshly installed systemd left the old PID 1 unable to exec any service (`status=127`, silent) until re-exec — else `daemon-reload` when there is something to restart, then `restart` in `_RESTART_ORDER` (control never in it; restarted last, `--no-block`). Result gains `systemdChanged`. See PROTOCOL §12b |
+| **OTA — App update (daemons)** _(2026-08-02, r17→r20)_ | `checkNexusUpdate` / `installNexusUpdate` → `apk update`/`upgrade` the four daemons from the signed GitHub-Pages repo (`pmos@local` key, baked). LED-narrated: mute-LED amber `mblink` = available (since r63 also for a pending release, `UpdateLed`); determinate ring `progress` bar while installing; green on success; changed daemons (incl. this bridge) restart off-thread. The install is a job run by `nexusq-ota@.service` (`OtaRunner`, r70); a second install gets `busy`. See PROTOCOL §12a, §12d |
+| **OTA — full System** _(2026-08-02, r21→r25)_ | `checkSystemUpdate` / `installSystemUpdate` → the "apt upgrade" of the whole appliance: `apk upgrade --available` for every package **minus the kernel** (`linux-google-steelhead`), + the running `uname -r` read-only. `_apk_changed()` parses **stdout+stderr** (apk logs upgrades to stderr); **reboots** when base libc/init churns (musl/systemd/kmod/eudev/busybox/openrc); the ring shows the job's progress bar, with a spin only while preparing and applying. Runs as the same kind of job as the App update. _(r36, 2026-09-05)_ the restart tail is a pure `_systemctl_plan(daemons, systemd_changed)`: **`daemon-reexec` first when the transaction touched `systemd`/`systemd-*`** (`_systemd_changed`; `postmarketos-base-systemd` & co. do not count) — a freshly installed systemd left the old PID 1 unable to exec any service (`status=127`, silent) until re-exec — else `daemon-reload` when there is something to restart, then `restart` in `_RESTART_ORDER` (control never in it; restarted last, `--no-block`). Result gains `systemdChanged`. See PROTOCOL §12b |
 | **Release watch** _(2026-09-30, r64)_ | `getUpdateStatus {refresh?}` + event `updateStatusChanged` — `ReleaseWatch` fetches the OTA repo's `release.json` (ETag, 3 min after start, then every 6 h, 30 min after a failure; the wait is clamped against a clock that has not been set by NTP yet), compares its packages with `apk info -v` / `apk version -t` (the kernel never counts), keeps `/var/lib/nexusq/release-status.json`, and lights the mute LED through `UpdateLed` (two reasons, held during installs, re-asserted on the ring beat). `getDeviceInfo` gains `id` (`nexusq_<wlan MAC>`) and `hostname`. Host tests `tests/test_release_watch.py`. See PROTOCOL §12c |
 | **Diagnostics mode** _(2026-09-26, r51)_ | `getDiagnostics` / `setDiagnostics {enabled, hours}` + event `diagnosticsChanged` — verbose librespot/shairport logging for 24 h (max 72) that **ends by itself**; state `/var/lib/nexusq/diagnostics.json` (0644, read by the launchers via `nq-diag`). A running service is restarted into the new mode only when it is not playing; its mode is read from `/proc/<pid>/environ` (`NEXUSQ_DIAG=1`), never remembered. Host tests `tests/test_diagnostics.py`. See PROTOCOL §16 |
 | **MQTT telemetry provisioning** _(2026-08-10, r28)_ | `setMqttConfig` / `getMqttStatus` + event `mqttStatusChanged` — **the companion app is the only provisioner** of `nexusq-mqtt`'s broker credentials: validate → **atomic 0600** write of `/etc/nexusq/mqtt.json` (tempfile+rename, never world-readable even transiently; password **verbatim, never logged/returned**) → `systemctl restart nexusq-mqtt` (Condition* evaluated at start — the restart arms the first provision). Host tests `tests/test_mqtt_config.py`. See PROTOCOL §13 |
@@ -34,6 +34,7 @@ device events broadcast to all clients (ack precedes async events).
 - `nexusq-control` — the daemon (`/usr/bin/nexusq-control`).
 - `nexusq-onevent` — the librespot event hook (`/usr/bin/nexusq-onevent`).
 - `nexusq-control.service` — systemd unit (enabled via the aport).
+- `nexusq-ota@.service` — the install job (`nexusq-ota@<kind>`), which runs the same daemon file.
 - `sounds/polaris.ogg` — the connection chime (`/usr/share/nexusq-control/polaris.ogg`): the stock Nexus Q's own "pairing complete" sound, from `HubBroker.apk` `res/raw/polaris.ogg` (Google's; shipped by Petr's decision, 2026-09-28).
 
 Packaged by `pmos/nexusq-control/APKBUILD`; pulled into the image by the device meta-package
@@ -76,14 +77,12 @@ on a mouse/keyboard — `startBtScan` → `pairBtDevice`).
 - **`set_desktop` allows 60 s.** Stopping the desktop churns logind hard enough that
   ssh auth (`pam_systemd`) hung for ~a minute during testing; it recovered on its own.
 
-## v1 limitations
-- **Transport (play/pause/next/previous) is `unavailable`** — librespot is a Spotify-Connect
-  receiver with no local transport API; control happens from the Spotify app. A future backend
-  (e.g. go-librespot's HTTP API) could fill this in (PROTOCOL.md §5).
-- Volume/mute follow the **active output's PA sink**; if PulseAudio isn't up yet (no sinks), the
-  bridge reports a default volume and reconciles on the first event / a later `setOutput`.
-- **TAS5713 gain is very hot/steep** (app ~8% ≈ deafening); v1 sends plain linear pactl % — a
-  usable-range gain cap on the TAS5713 `Master`/`Speaker` control is a known follow-up tuning.
+## Limits
+- **Spotify transport is not the bridge's job** — librespot is a Spotify Connect receiver with no
+  local transport API, so the app drives Spotify through the Web API (`nowPlaying.transport` =
+  `spotify-web`, PROTOCOL.md §5). `playPause` / `next` / `previous` work for AirPlay and Roon.
+- Volume/mute follow the **active output's PA sink**. Until PulseAudio is up, `volume` and `muted`
+  are `null` and the volume methods answer `unavailable`.
 
 ## Device verification (verified live — v1.6.3, 2026-07-01)
 Verified on hardware from a clean v1.6.3 flash: the bridge auto-starts (`active`, no boot
@@ -100,6 +99,5 @@ enabled durably via the `95-nexusq.preset` systemd preset (a `/usr/lib` vendor w
 Re-verify after a reflash: `systemctl status nexusq-control`, `pactl list short sinks` (as the
 uid-10000 user, or from root with `PULSE_SERVER`/`PULSE_COOKIE`), then point the app at the
 device (`flutter run --dart-define=NEXUSQ_HOST=<ip>`) and check output switching + volume/theme/
-brightness + now-playing. **Still needs a live device test** (output selection + volume/mute on
-PA sinks landed as repo code only): confirm `setOutput` moves a currently-playing stream, that
-the amp toggle silences the banana terminals on `spdif`, and calibrate the TAS5713 gain range.
+brightness + now-playing, including that `setOutput` moves a stream that is playing and that the
+amp toggle silences the banana terminals on `spdif`.

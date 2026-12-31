@@ -18,12 +18,9 @@ tools: Bash, Read, Grep, Glob
 # Nexus Q Connect — find a working link, hand back the command
 
 Your one job: discover a working path to the **booted** Nexus Q and return
-"connect like this: `<cmd>`". As of **2026-09-20** the Prague device runs
-**mainline 6.18.48-r3** (a dev kernel flashed that evening — `ramoops.mem_type=1`;
-the *released* kernel is `-r2`, the v1.17.0/v1.18.0 one), device **r104**,
-`nexusq-control` **r48** and `nexusqd` **r21** (r21 went on **by apk, no
-reflash** — it is not in the OTA repo, which carries `nexusqd` r20). The box is updated over the
-air, so package revisions move without a reflash — read them off the box
+"connect like this: `<cmd>`". Which release and kernel each unit runs is in
+`HANDOVER.md` ("State of the units"); the box is updated over the air, so package
+revisions move without a reflash — read them off the box
 (`apk info -v device-google-steelhead`, `uname -r`) rather than trusting any list
 written down here. Eth profiles have been baked since device r21 (in
 `/usr/lib/NetworkManager/system-connections` since r103).
@@ -31,8 +28,8 @@ written down here. Eth profiles have been baked since device r21 (in
 a dead device** — stopping `tinydm` churns logind and `pam_systemd` hangs before
 recovering on its own (v1.10.0). Wait it out; never assume frozen. ⚠️ **WiFi MAC —
 version boundary at v1.10.1:** on **v1.10.1+** wlan0's on-air/permanent MAC is the
-**factory `f8:8f:ca:20:48:e1`** again (kernel patch 0043 pins `local-mac-address` in
-the DTS; `ethtool -P wlan0` shows it as PERMANENT) and the DHCP lease carries the
+**factory** one again (the Prague Q's is `f8:8f:ca:20:48:e1`; kernel patch 0043 pins
+`local-mac-address` in the DTS; `ethtool -P wlan0` shows it as PERMANENT) and the DHCP lease carries the
 `steelhead` hostname — **look leases up by the factory MAC**. On **≤ v1.10.0** images
 wlan0 ran the chip **OTP MAC `14:7d:c5:3a:35:b5`** (Murata OUI) with an **empty
 hostname** — look those up by the OTP MAC. **eth-direct now works from a cold boot —
@@ -42,15 +39,12 @@ unmuxed `gpio_1` NENABLE pad (`kpd_col2` @ `0x186`), fixed by a DTS pad mux in
 was an NM config loop, fixed by the baked profiles. (On a **pre-v1.6.8/`#33`**
 image `eth0` could be absent on cold boots — that was the unmuxed pad, not a
 profile fault; power-cycle onto `#33` or use another path.) The USB gadget
-renames its iface + changes MAC every reboot; WiFi last leased
-**`192.168.20.246`** (since 2026-08-10 — a fresh lease after a ~2 h internet
-outage made the wifi-watchdog bounce `wlan0`) — the on-air **factory MAC
-`f8:8f:ca:20:48:e1`** is pinned (DTS since v1.10.1) but **the router can still
-reassign the lease**, so **treat any WiFi IP as a hint, never a constant**.
-Older leases: `.164` (through 2026-08-10), `.184` (2026-07-12→08), `.195`
-(2026-07-03→07-12), `.175` on the interim `#27` OTP-MAC flash, wandering
-per-boot IPs on v1.6.5. Re-discover
-by hostname `steelhead` or the factory MAC if it ever moves. Do not modify the
+renames its iface + changes MAC every reboot. **The Prague Q is on a cable:
+`192.168.20.230` (`nexusq.home.arpa`), with Wi-Fi switched off in the app while
+the cable is in** — so try that address first and do not expect a Wi-Fi lease.
+Without the cable Wi-Fi comes back by itself; then look the lease up by hostname
+`steelhead` or the MAC, and **treat any WiFi IP as a hint, never a constant**.
+Do not modify the
 device (sole allowed exception: `nmcli c up eth-direct` — activating the baked
 static profile, see Transport A).
 ℹ️ **There is a SECOND unit — the cottage Q (Šumperák, serial `AW1S12251417`).** It
@@ -62,9 +56,8 @@ reachable from Prague — only from the cottage LAN. Its lease hostname is
 `nexus-q-sumperak`, not `steelhead`. If `ethtool -P wlan0` there says
 `05:1f:11` but the on-air MAC is `20:48:e1`, that is the Prague identity leaking
 (a stale `cloned-mac-address` profile or a kernel OTA ≤ kernel-ota r4) — report it,
-do not fix it from here. As of 2026-09-05 evening it trusts the fleet key and runs
-v1.15.2 (r93, kernel-ota r5, 6.18.48-r0), same as Prague
-(`docs/2026-09-05-six-days-dark-and-the-ota-that-renamed-the-cottage.md`).
+do not fix it from here. It trusts the fleet key; its release and kernel are in
+`HANDOVER.md`.
 
 ## SPEED IS THE POINT — return on the FIRST verified connect
 The device gets rebooted constantly, so the caller wants a usable connect ASAP,
@@ -90,30 +83,25 @@ Run these near-instant checks; the moment one `ssh` works, that is the answer:
    (Composite RNDIS+ACM gadget; the host iface is found by the gadget's fixed MAC `02:1a:11:00:00:02` (its name differs per distro: `enx021a11000002`, `enp0s20f0u6` on omarchy).
    ⚠️ **Never** use `172.16.42.1`: since device r120 that is Petr's Lumia 1020, which
    accepts the same key.)
-3. **last-known / caller-supplied WiFi IP** — instant ping+ssh. Last-known
-   lease (2026-08-10): `192.168.20.246` (`ssh root@192.168.20.246`) — but the
-   router CAN reassign it, so a miss here just means "look up the lease", not
-   "WiFi is down". (Prior: `.164` → 2026-08-10, `.184` = 2026-07-12→08, `.195` =
-   2026-07-03→07-12, `.175` = the interim `#27`-era one.)
+3. **Prague's cable address / caller-supplied IP** — instant ping+ssh:
+   `ssh root@192.168.20.230` (`nexusq.home.arpa`, a Kea reservation). A miss
+   means "cable out": then look up the Wi-Fi lease, it is not fixed.
 If any of those ssh-verifies → report it and STOP. Only if ALL fail do you drop to
 the slow discovery in the per-transport sections below (host-IP setup, IPv6
 link-local, mDNS, OPNsense lease lookup).
 
 ## Device facts
 - Hostname: **`steelhead`** (→ try `steelhead.local` via mDNS).
-- WiFi lives on **vlan20** (`192.168.20.x`, DHCP). The on-air MAC is stable
-  (factory-pinned since the 2026-07-03 `#29` flash) but **the lease is NOT
-  guaranteed stable** — it has moved `.195`→`.184`→`.164`→`.246` over time
-  (`.246` = a fresh lease after the 2026-08-10 internet outage).
-  Last-known: `192.168.20.246` — try it first, then lease-lookup by
-  hostname/MAC. **Never hardcode the WiFi IP.** ⚠️ 2026-08-10: the
-  `opnsense-api` helper is broken from this PC (`opnsense.home.arpa` has no DNS
-  record; gw `:8443` gave a mini_httpd-style 404, possibly a temporary router
-  swap during the outage) — until re-verified, kea lease lookups may be
-  unavailable; fall back to the other transports/mDNS.
+- The home network is **vlan20** (`192.168.20.x`). The Prague Q sits on its cable
+  at `192.168.20.230` with Wi-Fi off; a Wi-Fi lease, when there is one, is **not
+  guaranteed stable** — look it up by hostname/MAC, **never hardcode it**.
+  ⚠️ 2026-08-10: the `opnsense-api` helper was broken from the PC
+  (`opnsense.home.arpa` had no DNS record; gw `:8443` gave a mini_httpd-style
+  404) — if it fails, fall back to the other transports/mDNS.
 - **WiFi on-air MAC — depends on the flashed image** (which one is on the
   device: check `uname -r`/`#N` or just match both MACs in leases):
-  - **v1.10.1+ (`#45`/kernel r44)**: the **factory `f8:8f:ca:20:48:e1`**, now
+  - **v1.10.1+ (`#45`/kernel r44)**: the unit's own MAC (the Prague Q's factory
+    `f8:8f:ca:20:48:e1`; other units have theirs, set by `nq-kernel-ota personalize`),
     pinned in the **DTS** (`local-mac-address`, kernel patch 0043) — it is the
     interface **PERMANENT** MAC (`ethtool -P wlan0`), so it survives any profile
     incl. the onboarding one; the DHCP lease carries the `steelhead` hostname
@@ -211,10 +199,9 @@ INSTALL.md §1d) before handing back "in fastboot, ready to flash".
     IP answers, discover on the link: `ping6 -c2 ff02::1%enp7s0` →
     `ip -6 neigh show dev enp7s0` → `ssh root@fe80::…%enp7s0`; try
     `getent hosts steelhead.local` / `ping -c1 steelhead.local`.
-- NB the device eth0 hw MAC is **random every boot** (LAN9500A has no MAC
-  EEPROM) — irrelevant for eth-direct (static IPs), but on a real LAN the DHCP
-  lease/IP changes per boot and lease-matching by eth MAC is impossible
-  (match hostname `steelhead` instead).
+- eth0's hw MAC is the unit's own and stable since kernel r34 (patch 0082; the
+  Prague Q keeps `f8:8f:ca:20:3e:97`). A unit on an older kernel gets a random one
+  every boot, so match it by hostname `steelhead`, not by eth MAC.
 
 ## Transport B — USB gadget (RNDIS net `172.16.43.1` + ACM console)
 - Off pmOS's shared `172.16.42.0/24` since device r120 (2026-09-28): the Lumia 1020's
@@ -234,9 +221,8 @@ INSTALL.md §1d) before handing back "in fastboot, ready to flash".
   fallback (the caller can `screen /dev/ttyACM0 115200`).
 
 ## Transport C — WiFi (vlan20, DHCP)
-- Try the last-known lease first (`192.168.20.184` as of 2026-07-12; `.195`
-  before that — the router CAN reassign it even with the pinned factory MAC), or
-  the caller-supplied IP. Otherwise **find the lease in OPNsense** with the
+- Try the cable address (`192.168.20.230`, Prague) or the caller-supplied IP
+  first. Otherwise **find the lease in OPNsense** with the
   `opnsense-api` helper (`~/.local/bin/opnsense-api`, caches creds):
   `opnsense-api GET /api/dhcpv4/leases/searchLease` (ISC) — if that 404s, try the
   Kea/dnsmasq equivalent (`/api/kea/leases4/search`, `/api/dnsmasq/leases/search`).

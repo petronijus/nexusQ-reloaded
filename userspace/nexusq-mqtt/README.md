@@ -159,6 +159,9 @@ Discovery creates one device ("Nexus Q" / the name from
   (problem class — ON means something is wrong; WiFi link is ON for 24 h after
   a watchdog repair, Deep idle while the deep C-states are blocked ≥ 90 % of
   the hour)
+- switches: **Wi-Fi** and **Bluetooth** (r20), through the bridge's
+  `setWifiEnabled` / `setBluetoothEnabled`, so under the same rule: Wi-Fi goes
+  off only while the cable carries the home network
 
 The problem-class binaries are **inverted** — `off` = healthy. The **LED ring**
 entity (key `led`, `device_class: problem`, `entity_category: diagnostic`, added
@@ -381,12 +384,12 @@ publish of that shipping. Separate prefixes still work and are still fine; they
 are no longer required, and no longer load-bearing.
 
 The flat `<prefix>/health/state` and `<prefix>/status` are still published
-because the companion app subscribes to them and the bridge gives it no way to
-learn a `node_id` (`getStatus` returns no WiFi MAC). They keep the old, shared,
+because the companion app still subscribes to them. They keep the old, shared,
 ambiguous semantics for exactly as long as that is true — **do not point
-anything new at them**. Closing that out needs the bridge to report the device's
-node_id and the app to subscribe per device; until then the app's health screen
-with two Qs live shows whichever box published last.
+anything new at them**. The bridge reports the `node_id` as `getDeviceInfo.id`
+(control r64), so closing this out needs the app to subscribe per device; until
+then the app's health screen with two Qs live shows whichever box published
+last.
 
 If the telemetry crosses an MQTT bridge, the forwarding rule needs the extra
 level (`topic <prefix>/# out 1` still covers it) — discovery rides
@@ -429,5 +432,4 @@ control: command mapping, state/discovery payloads, the bridge link against a
 fake bridge (`tests/test_ring_ha.py`), and (r10) the system update: payload
 versions and summary, check timing, install/reboot/busy/failure paths,
 discovery (`tests/test_update_ha.py`), and the volume entities over the shared
-bridge connection (`tests/test_volume_ha.py`). 28 tests as of r1, 58 as of r7,
-69 as of r8, 86 as of r9, 110 as of r10.
+bridge connection (`tests/test_volume_ha.py`).

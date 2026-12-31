@@ -79,30 +79,25 @@ brcmfmac also probes board-specific and optional firmware names. These logged
 > anyway. Do NOT try to set the MAC via nvram — **it is set in the DTS instead** (see
 > below).
 >
-> ✅ **FIXED in v1.10.1 (2026-07-16) — the factory WiFi MAC is now pinned in the DTS.**
-> Kernel patch `0043-ARM-dts-omap4-steelhead-wifi-local-mac-address.patch` (r43 → r44)
-> adds `local-mac-address = [f8 8f ca 20 48 e1]` to the `wifi@1` node, **exactly as the
-> BT node pins `local-bd-address`**. brcmfmac's `brcmf_of_probe()` reads it via
-> `of_get_mac_address()` into `settings->mac` and **programs it over the OTP MAC**, so
-> the factory MAC becomes wlan0's **permanent** address at the driver level.
-> **Hardware-verified:** `ethtool -P wlan0` reports `f8:8f:ca:20:48:e1` as PERMANENT
-> (was the OTP `14:7d:c5:3a:35:b5`). **Lease lookups:** after a **v1.10.1+** flash look
-> wlan0 up by the factory `f8:8f:ca:20:48:e1` (router hostname is populated again); on
-> **≤ v1.10.0** images the on-air MAC was the OTP `14:7d:c5:3a:35:b5` with an empty
-> hostname. Tracked in `CHANGELOG.md` [1.10.1].
+> **wlan0's MAC comes from the DTS, per unit.** Kernel patch
+> `0043-ARM-dts-omap4-steelhead-wifi-local-mac-address.patch` adds
+> `local-mac-address` to the `wifi@1` node, **as the BT node pins
+> `local-bd-address`**; brcmfmac's `brcmf_of_probe()` reads it and programs it over
+> the OTP MAC, so it is wlan0's **permanent** address on every NetworkManager
+> profile. The DTS in the image carries **one unit's** factory value, the Prague
+> Q's (`f8:8f:ca:20:48:e1`). `nq-kernel-ota personalize`
+> (`nexusq-identity.service`) gives every other unit its own: it takes the unit's
+> recorded identity from the persist store (or what its boot slot already carries,
+> else one derived from the eMMC CID), repacks the boot image with it and records
+> it. So on any other unit, expect its own address, not the one above. **Lease
+> lookups:** on **≤ v1.10.0** images the on-air MAC was the OTP
+> `14:7d:c5:3a:35:b5` with an empty hostname.
 >
-> **Why DT is the only route (stock-parity chain, 2026-07-15 → fixed 07-16).** Stock got
-> the WiFi MAC from the **bootloader cmdline** (`androidboot.wifi_macaddr=`, from the
-> per-device efs/factory partition) — a path we cannot reproduce (our U-Boot doesn't
-> pass it, `CONFIG_CMDLINE_FORCE=y` discards it). nvram's `macaddr=` is a generic
-> Broadcom default (above) and brcmfmac ignores it because the chip has a MAC in OTP.
-> So the device has no *runtime* source for the factory MAC — the DTS is it.
-> This also **closes the onboarding-profile gap**: the NetworkManager
-> `cloned-mac-address` pin (`scripts/gen-wifi-profile.sh`) only reached the **baked dev
-> profile**; the profile `nexusq-setupd` creates during onboarding fell back to
-> `permanent` = the OTP MAC. With the MAC pinned at the driver, NM `permanent` == the
-> factory MAC on **every** profile, so no per-profile clone is needed. The factory MACs
-> are consecutive: BT `…49:e5`, WiFi `…48:e1`.
+> **Why the DT is the route.** Stock got the WiFi MAC from the **bootloader
+> cmdline** (`androidboot.wifi_macaddr=`), which we cannot use (our U-Boot doesn't
+> pass it, `CONFIG_CMDLINE_FORCE=y` discards it), and brcmfmac ignores nvram's
+> `macaddr=` because the chip has a MAC in OTP. Records:
+> `../docs/2026-08-28-per-unit-bt-wifi-identity.md`.
 
 All three blobs are **proprietary and not redistributable**, so they are **not
 committed** (gitignored). You provide them yourself (see below).

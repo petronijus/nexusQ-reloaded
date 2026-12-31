@@ -69,13 +69,14 @@ for exactly this reason. And **device r103 needs `nexusq-control` ≥ r46 and
 write *through* it; the depends could not be versioned (pmbootstrap resolves
 build-time depends by aport name), so nothing enforces it but the
 `pmos/ota-packages.list` lockstep. `docs/2026-09-19-the-flash-that-forgot-the-unit.md`.
-**Same trap for firmware:** the gitignored `./firmware/` overlay
-(`bcm4330.hcd` + `bcmdhd.cal` from `private/firmware/`) must be populated on
-the build machine, or Phase 6 silently packs the **empty**
+**Same trap for firmware:** the gitignored `./firmware/` overlay (three blobs:
+`bcm4330.hcd`, `bcmdhd.cal`, `fw_bcmdhd.bin`) must be populated on the build
+machine, or Phase 6 silently packs the **empty**
 `firmware-google-steelhead` fallback → the image boots with **no wlan0 and no
-BT** (bit the first v1.8.1 flash, 2026-07-12). Before any build meant for
-flashing: `cp private/firmware/bcm4330.hcd private/firmware/bcmdhd.cal
-firmware/` (or `./scripts/setup-firmware.sh`), then grep the log for
+BT** (bit the first v1.8.1 flash, 2026-07-12). A partial overlay stops the build
+(`exit 1`). Before any build meant for flashing: run
+`./scripts/setup-firmware.sh` (stages and verifies all three from
+`private/firmware/`), then grep the log for
 **`Staged BCM4330 firmware`** and verify the rootfs `/lib/firmware/brcm/`
 contents in the verification gate.
 _Pipeline proven end-to-end 2026-07-03: the flashed image auto-joined WiFi
@@ -550,8 +551,8 @@ Check and REPORT each (PASS/FAIL + evidence):
 - **device services**: `etc/systemd/system/` has `nexusqd`/`nq-healthd`/
   `nexusq-usb-gadget` (or current device-pkg units) with their `.wants` enable
   symlinks.
-- **step-3 streaming services (device r50-r55, 2026-07-17, in source — first flashed
-  image `v1.11.0-rc1` pending):** verify on the mounted rootfs —
+- **step-3 streaming services (since device r50-r55, v1.11.0):** verify on the
+  mounted rootfs —
   `/opt/glibc-rt/bin/bash` exists + `/opt/glibc-rt/etc/asound.conf` = `pulse`;
   `/opt/glibc-rt/opt` **and** `/opt/glibc-rt/home/roon` owned **10000:10000**;
   `/opt/glibc-rt/tmp` mode **1777**; `/opt/glibc-rt/opt/RoonBridge` **ABSENT**

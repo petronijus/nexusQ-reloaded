@@ -23,20 +23,16 @@ exists. Which packages belong in the OTA set lives in **`pmos/ota-packages.list`
 read by both the publisher and the gate; adding a package anywhere else fails
 *silently*, because apk simply never offers the newer version.
 
-- Since 2026-09-30 (app 1.27.0) the app has a real release key and the
-  `github` / `play` / `fdroid` flavors; `companion/app/README.md` → "Build an APK"
-  has the signing and the rotation from the old debug key. `build-apk.sh
-  --release` refuses to run without the key; a bare `flutter build` (`just ci`)
-  still falls back to the host's debug key. The macOS VM 108 has no Android SDK
-  at all (checked 2026-09-30): Android is built on the desktop or the MacBook.
-- **The debug keystore is the SAME on the MacBook and the desktop** (Petr,
-  2026-08-28) — cert SHA-256 `35546f7c…afebe8`, and every published app release
-  from `app-v1.8.0` to `app-v1.17.0` carries it. **Either machine can build and
-  publish app releases.** Verify any APK with
-  `apksigner verify --print-certs <apk>`.
-- Whichever it is, the app APK needs only Flutter + the Android SDK. It does
-  **not** need the desktop's pmOS key, and has nothing to do with it.
-- Conversely a **device** package built on a machine that invented its own key
+- **The app** is signed with its own release key (since app 1.27.0,
+  2026-09-30), in the `github` / `play` / `fdroid` flavors;
+  `companion/app/README.md` → "Build an APK" has the signing and the rotation
+  from the old debug key. `build-apk.sh --release` reads the keys from 1Password
+  (`op` signed in) and refuses to run without the release key; a bare `flutter
+  build` (`just ci`) falls back to the host's debug key. The macOS VM 108 has no
+  Android SDK (checked 2026-09-30): Android is built on the desktop or the
+  MacBook. The app does **not** need the desktop's pmOS key, and has nothing to
+  do with it. Verify any APK with `apksigner verify --print-certs <apk>`.
+- A **device** package built on a machine that invented its own key
   is refused by the Q over OTA, because `/etc/apk/keys` holds the fleet key. The
   MacBook was such a machine (`pmos@local-6a93112c`) until **2026-08-31**, when
   `install-fleet-signing-key.sh` was run there. Any *other* machine still is,
@@ -178,11 +174,6 @@ version its repo does not carry.
 the published index, same signing key baked as signed). `--no-ota` skips the
 publish; **nothing skips the gate.** Details:
 `docs/2026-08-30-release-reaches-nobody-and-the-flag-the-gadget-had.md`.
-
-🔒 **Known weakness, not yet fixed:** the app self-updates, and its signing key is
-a debug keystore whose password is the well-known `android`. The signature
-authenticates nobody — anyone could sign a substitute update. A real keystore
-(kept in 1Password, referenced from `android/key.properties`) is the fix.
 
 ---
 

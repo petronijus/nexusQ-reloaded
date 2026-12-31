@@ -139,9 +139,7 @@ through `0082`, with 0004 and 0032 dropped -- upstream fixed both).
 > packed 6 719 488 B (94 KB) and **v1.17.0 packs 6 721 536 B, leaving 92 KB**.
 > Quote the *staged* size, never the
 > ramdisk-less boot.img, when judging this.
-> Not verified on 6.18: **ethernet after a cold power-cycle**, HDMI, fastboot-
-> over-ssh and USB Audio. See `docs/2026-08-31-kernel-6.18-lts-and-the-rollback-
-> that-disarmed-itself.md`.
+> See `docs/2026-08-31-kernel-6.18-lts-and-the-rollback-that-disarmed-itself.md`.
 
 > The version lives in the `<!-- RELEASE: ... -->` marker on the first line, and
 > `scripts/package-release.sh` **refuses to cut a release that this guide does not
@@ -149,7 +147,8 @@ through `0082`, with 0004 and 0032 dropped -- upstream fixed both).
 > looking maintained: it kept gaining correct new sections (§1c, the key-drift
 > note) bolted onto a v1.11.0-era spine, because nothing in the release process
 > owned it. Update the marker and the artifact names below in the same change
-> that cuts the tag.
+> that cuts the tag. README.md is held to the same rule since 2026-12-31, after
+> it went ten releases stale.
 
 
 Flashing postmarketOS onto a Google Nexus Q ("steelhead") using the release
@@ -169,30 +168,8 @@ touch the `bootloader` partition -- everything else can always be reflashed.
   stick is the reliable way to flash from a Windows machine.
 - optional: micro-HDMI cable + display (to watch it boot)
 - release artifacts: `nexusq-boot-v2.5.0.img` (6.47 MiB), `nexusq-rootfs-v2.5.0-sparse.img.zst`
-  (**678 MiB** compressed, **2.84 GiB** decompressed; install `zstd` to decompress it, see §2), `sha256sums-v2.5.0.txt`
-  - _(History, kept because the upgrade advice still applies — the CURRENT kernel is
-    `6.18.48-r0`; see the top of this guide.)_
-    **The v1.11.0 kernel bumped to `6.12.12-r45` (`#46`; 44 patches through 0044)** --
-    the only kernel change from v1.10.1's r44 is **patch 0044**, which restores the stock
-    reboot-reason write (`omap44xx_restart()` → SAR RAM `0x4A326A0C`) so the device can be
-    put into **fastboot over ssh** (see §1a) -- on top of the 0043 factory-WiFi-MAC pin,
-    the 0041/0042 crackle fixes, the 0040 BT UART `max-speed` fix, and the `conservative`
-    default-governor defconfig. v1.11.0 is the **step-3 streaming** release over v1.10.1:
-    **AirPlay** (shairport-sync), first-boot **rootfs resize**, **Roon Bridge**
-    (glibc/bwrap sandbox), a **Settings screen** with per-service toggles + logs, and
-    fastboot-over-ssh (device **r56**, kernel **r45**; app on its own track).
-    At ~5.3 MiB the boot image is still **well under the 8 MB boot partition**. Because
-    the kernel changed, **coming from v1.10.1 flash BOTH `boot` and `userdata`** (a
-    userdata-only flash would keep the r44 boot.img and miss patch 0044); coming from any
-    earlier release flash both regardless. Flashing both is always safe. Verify against
-    `sha256sums-v2.5.0.txt`.
-  - _(Dev builds past v1.11.0 — v1.11.1/1.11.2/**v1.11.3** … **v1.11.9**, and
-    **v1.12.0** (built 2026-08-10: MQTT health telemetry `nexusq-mqtt`, device
-    r67; gates PASS, not yet flashed) — are **not
-    tagged/released**: they add the WiFi watchdog (`roamoff=1` + the `nogw` heal),
-    **USB Audio input** (the Q as a toggleable USB DAC, kernel r46 `#47`),
-    **device (daemon) OTA** and **full-system OTA** + the **glibc-rt split** (§1c).
-    Not part of this guide until tagged.)_
+  (**678 MiB** compressed, **2.84 GiB** decompressed; install `zstd` to decompress it, see §2),
+  `sha256sums-v2.5.0.txt` (verify the downloads against it)
 
 ### 1c. Updating without a reflash (post-v1.11.0)
 
@@ -391,16 +368,13 @@ After that everything works, including `fastboot -S 100M flash userdata`.
 > unlocked` tells you in a second.
 
 ```bash
-# Boot image (kernel + appended DTB; ramdisk-less through the v1.12.0 line —
-# dev builds since 2026-08-20 carry the small A/B-slot initramfs, still well
-# under the limit) -> 8 MB boot partition.
+# Boot image (kernel + appended DTB + the small initramfs that picks the A/B
+# slot) -> 8 MB boot partition.
 # It MUST stay under 8 MB or U-Boot rejects the write (error=-27).
 # v2.5.0's boot image is kernel 6.18.48-r34 -- 80 patches through 0082, the same
 # as v2.3.0 to v2.4.0 (r33 in v2.1.1 to v2.2.0, r32 in v2.1.0). Flashing boot is always safe, and is
 # REQUIRED unless `uname -r` already says 6.18.48-r34: a System update brings the
 # packages of a release, not its kernel.
-# (This comment described the v1.11.0 kernel, r45 on 6.12.12 at ~5.3 MiB, until
-#  2026-09-16 -- four kernel revisions after it stopped being true.)
 fastboot flash boot nexusq-boot-v2.5.0.img
 
 # Root filesystem -> userdata partition. The -S 100M chunking is REQUIRED:
@@ -458,8 +432,7 @@ NTP server** intact, and the app's toggles do not need re-doing. Since device
 **r116** the app's **LED theme, LED ring switch + schedule, EQ and EQ presets**
 are kept too, and so is the brightness slider with its ambient switch
 (`/etc/nexusq/{theme,ring,eq,eq-presets,brightness}.json` are symlinks into
-the store's `settings/`). The MQTT broker login (`mqtt.json`) is **not** — it
-still has to be re-provisioned from the app after a flash. Its ssh
+the store's `settings/`). Its ssh
 fingerprint does not change either: the old "**after any reflash** run
 `ssh-keygen -R 172.16.43.1` (and `10.42.0.2` / the WiFi IP)" applies only to a
 unit that has never run r103, whose keys still live on the rootfs.
@@ -521,9 +494,10 @@ on.
 > `systemd-timesyncd` syncs. Those dates are not evidence of anything shipped in
 > the image (the rootfs carries no machine-id, journal or ssh host keys — the
 > release gate asserts it). On r2 the RTC keeps time across warm reboots after
-> one NTP sync; there is still no backup cell, so a **mains unplug** resets it to
-> 2000-01-01 (dmesg `twl_rtc … Power up reset detected.`, expected) and the same
-> build-epoch window applies until NTP lands again. See
+> one NTP sync; there is no backup cell, so a **mains unplug** loses the time
+> (dmesg `twl_rtc … Power up reset detected.`, expected) and the same build-epoch
+> window applies until NTP lands again; since r33 (v2.1.1) the clock no longer
+> jumps back to 2000 on the way. See
 > `docs/2026-09-16-out-of-box-unlock-palm-gesture-and-the-rtc-that-never-ticks.md`.
 
 ## 4. Getting a shell (no keyboard needed)
@@ -623,81 +597,35 @@ ssh user@172.16.43.1          # 172.16.42.1 on v1.19.0 and older
 sudo nmcli dev wifi connect "YOUR_SSID" password "YOUR_PASSWORD"
 ```
 
-> Note (2026-07-02, updated 2026-07-03): on the **v1.6.5 release image** connect
-> as `user@`, not `root@` — `ssh root@172.16.42.1` fails (root's authorized key
-> is not baked in; escalate with `sudo`). The fix — the build bakes
-> `private/access/authorized_keys` into `/root/.ssh` + `/etc/skel/.ssh` — is
-> **verified on device 2026-07-03** (key-based `root@` works over gadget AND
-> WiFi) and ships in v1.6.6. Public builds without the private overlay still
-> have no baked key.
+> The release images carry no ssh key: connect as `user@` and use `sudo`, or add
+> your own key to `/root/.ssh/authorized_keys` (a flash removes it). Images built with the private overlay carry its keys for
+> `root@` too.
 
-The connection persists across reboots. From then on the USB cable is
-optional -- find the device on your LAN as hostname `steelhead`.
-
-> Note (2026-07-02, updated 2026-07-03): on the v1.6.5 image the WiFi **IP
-> changes every boot** — NetworkManager uses a randomized locally-administered
-> MAC, so each boot pulls a fresh DHCP lease. Find the current IP in your
-> router's leases by hostname `steelhead`. **Fixed + verified on device
-> 2026-07-03** (`wifi-stable-mac.conf`, `cloned-mac-address=permanent`) — ships
-> in v1.6.6; the stable on-air MAC is the WiFi chip's **OTP MAC** (on the
-> reference unit `14:7d:c5:3a:35:b5`), not the factory-label MAC — brcmfmac
-> never reads the factory calibration MAC (a live driver-reload test proved it
-> ignores the nvram `macaddr=` too).
->
-> ✅ **FIXED in v1.10.1: the factory MAC is now pinned in the DTS.** On **v1.10.1+**
-> images wlan0's PERMANENT MAC is the factory `f8:8f:ca:20:48:e1` again — kernel patch
-> **0043** adds `local-mac-address` to the DTS `wifi@1` node (exactly as the BT node
-> pins `local-bd-address`), and brcmfmac programs it over the chip OTP MAC.
-> `ethtool -P wlan0` confirms it, and your DHCP lease now carries the `steelhead`
-> hostname — **find it by hostname or the factory MAC**. On **≤ v1.10.0** images wlan0
-> ran the chip **OTP MAC `14:7d:c5:3a:35:b5`** (Murata OUI) with an **empty hostname**
-> (the earlier NM `cloned-mac-address=F8:8F:CA:20:48:E1` pin only reached the baked dev
-> profile, not the profile onboarding created — so on air it fell back to OTP; found
-> 2026-07-15). Look those leases up by the OTP MAC. (The **BT** MAC has always been
-> fine — pinned in the DTS via `local-bd-address`.)
->
-> **Why the DTS is the only route:** stock sourced the WiFi MAC from the bootloader
-> cmdline (`androidboot.wifi_macaddr=`, from the efs/factory partition) — a path we
-> cannot reproduce (our U-Boot doesn't pass it, `CONFIG_CMDLINE_FORCE=y` discards it);
-> nvram carries a generic Broadcom placeholder that brcmfmac ignores because the chip
-> has a MAC in OTP. The DTS `local-mac-address` is the only on-device source, and it
-> also fixes the onboarding profile (NM `permanent` == the factory MAC now, no clone
-> needed). Tracked under CHANGELOG [1.10.1].
+The connection persists across reboots. From then on the USB cable is optional.
+Find the device on your LAN by its hostname: it follows the name you gave the Q
+in the app or the wizard (`Living room` → `living-room.local`), and is
+`steelhead` until then. Its addresses stay put: each unit derives its own
+Wi-Fi MAC on first boot (v2.0.0+), and `eth0` keeps its factory MAC (v2.3.0+).
 
 ## What works
 
-| Subsystem | Status |
-|-----------|--------|
-| HDMI video + **LXQt / Wayland** desktop (labwc + Pixman) | ✅ **on demand since v1.10.0** — toggle it from the app's Devices screen (`setDesktop`); it idles the GPU/display path and heats the sphere, so it is on-request. Audio survives a desktop stop (device **r48** bakes the `user` linger — without it, stopping the desktop would kill PA + librespot). _(This row said "XFCE4" until 2026-07-15; the desktop has been LXQt/Wayland since v1.6.12.)_ |
-| **BT pairing from the app — both directions** | ✅ **v1.10.0** — the Q has no screen or input device, so **the app is its Bluetooth settings panel**. **Inbound**: pair a phone for music. **Outbound**: the Q scans for and pairs a **mouse / keyboard** (verified on a Logitech MX Master 4 + MX Keys — Just Works, no passkey; HID reaches `/dev/input` via uhid). Pair a keyboard + mouse and switch the desktop on → the appliance is a computer |
-| WiFi (BCM4330, original calibration) | ✅ working (factory MAC `f8:8f:ca:20:48:e1` **pinned in the DTS since v1.10.1** — patch 0043, `local-mac-address`, mirrors the BT node; `ethtool -P wlan0` PERMANENT and the lease hostname is `steelhead`, so find it by hostname or the factory MAC. ≤v1.10.0 ran the chip **OTP MAC** `14:7d:c5:3a:35:b5` with an empty hostname — the old "factory MAC pinned at the NM layer" only reached the baked profile). **Characterized 2026-07-07: 5 GHz is healthy, not flaky** (0 % loss, 2.6 ms jitter); bulk **~34 Mbit/s is a HW ceiling** of the 1×1 802.11n chip, not a bug — use ethernet (`10.42.0.2`) for bulk transfers |
-| App-driven onboarding (NFC → BT → WiFi) | ✅ **v1.9.0** — an unprovisioned device arms setup mode itself; tap the phone on the dome → bonded/encrypted BT RFCOMM → WiFi join → name/room/theme. See §5a. ⚠️ a **dev** image self-provisions (baked WiFi) and will NOT onboard; `PUBLIC_RELEASE=1` images do |
-| Bluetooth (BCM4330, A2DP sink) | ✅ **reliable A2DP since v1.8.0** — root-caused 2026-07-09: the DTS had no BT UART `max-speed`, so hci_bcm never synced the host UART to the BCM4330 firmware baud → HCI frame corruption (`Frame reassembly failed (-84)`), phantom "Connected", dropped links, garbled audio. Fixed by pinning `max-speed = 3000000` (stock value; kernel patch 0040). Pair the phone → the Q is an A2DP sink (phone → BT → PulseAudio → TAS5713) |
-| SSH (USB gadget + WiFi) | ✅ |
-| TMP101 temperature sensor | ✅ |
-| RTC (TWL6030) | ✅ **runs since kernel `6.18.48-r2`** (v1.17.0, DTS-only — MSECURE driven high via gpio_wk6, pad `0x054`; not yet in a release or the OTA repo). On **≤ v1.16.0 / r1** the counter never runs, so the clock is systemd's build epoch until NTP and pre-NTP journal timestamps are weeks off _(this row said "🔴 stopped — queued, not fixed" on 2026-09-16)_. No backup cell on any kernel: a mains unplug resets the RTC until the next NTP sync — see §3 and the 2026-09-16 note |
-| TAS5713 25 W speaker amp | ✅ working (48 kHz; PulseAudio resamples) — the v1.6.0 2× speed bug was fixed in v1.6.1 (kernel patch 0022); the residual playback crackle was CLOSED in v1.8.1 (kernel patches 0041 sDMA read-priority + 0042 DPLL_ABE sys_clkin relock, hardware-verified 2026-07-12) |
-| Spotify Connect (librespot) | ✅ working, **baked into the build** (v1.6.1) — advertises "Nexus Q", discovery + auth + streaming over WiFi |
-| LED music visualizer | ✅ working (v1.6.2) — reacts to Spotify playback via the `nexusq` audio tee → snd-aloop loopback → nexusqd FFT/beat; v1.6.5 adds a 1 Hz idle AVR keepalive (the ring no longer goes dark after long idle) |
-| Companion app / remote control | ✅ working (v1.6.3) — volume, LED theme + brightness, now-playing; via the on-device `nexusq-control` LAN bridge (TCP 45015, mDNS `_nexusq._tcp`, reachable over WiFi since v1.6.5) + a Flutter phone/desktop app (built separately, **not** in the image) |
-| HDMI audio | 🟠 needs a sink with audio EDID (TV/AVR) — the omap-hdmi-audio card is a dummy-DAI, so as of v1.6.9 PulseAudio ignores it (`PULSE_IGNORE` udev rule); no more boot-log noise |
-| NFC (PN544) | ✅ **fixed 2026-07-03, ships in v1.6.6** — the chip was never dead: the DTS muxed the wrong pads (dpm_emu debug pads instead of `usbb2_ulpitll_dat1/2/3`), found via a stock RAM-boot probe; clean `nfc_en` polarity detect + `nfc0` registers on the v1.6.6-candidate kernel. On v1.6.5 the node is still disabled |
-| TOSLINK / SPDIF | ✅ brought up in v1.6.13 (mainline `davinci-mcasp` DIT/IEC958); a selectable PulseAudio output since v1.6.15, pinned to 48 kHz |
-| Ethernet (LAN9500A) | ✅ **works from a cold boot since v1.6.8 (task #17 fully closed)** — the "enumeration intermittency" was a pinmux miss (`gpio_1` NENABLE on an unmuxed pad `0x186`, so the chip was never powered); fixed by a DTS pad mux in kernel `#33`, gold-validated from a true cold power-cycle (`eth0` 100Mbps/Full, 0 failed units). NM layer also resolved (baked `eth-lan` DHCP + `eth-direct` static `10.42.0.2` for a direct PC↔Q cable). Note: the chip has no MAC EEPROM, so the hw MAC (and a LAN DHCP lease) is random per boot. On a **pre-v1.6.8 image** `eth0` may be absent on cold boots — power-cycle or use the USB gadget/WiFi |
-| TWL6040 codec (headset) | ⚪ not populated/unused on steelhead (corrected 2026-07-03 — the stock kernel never drove it; no headset path by design, was wrongly "dead hardware") |
-| SMP (2nd CPU core) | ✅ dual-core works (v1.2.0; `nproc=2`) |
+The table lives in one place, the [README](README.md#-what-works). What matters
+while installing:
 
-(The 🔴 items are specific to the project's reference device -- your unit
-may be healthier. The table above predates the current release; see `CHANGELOG.md`,
-`PLAN.md` and `HANDOFF.md` for the up-to-date status.)
+- The HDMI **desktop is off until you switch it on** in the app (Devices).
+- A **dev** image with baked Wi-Fi does not start the onboarding; the release
+  images do (§5a).
+- **HDMI audio** is offered only when the attached screen or receiver says it
+  takes audio, and a sleeping one has to be switched on by hand.
+- Use **Ethernet** for bulk transfers: the 1×1 Wi-Fi tops out far below it.
 
 ## Building from source
 
 Hard requirements discovered the painful way (details in `HANDOFF.md`):
 
-- **Toolchain:** the shipping kernel is now built with **Alpine GCC 15.2** via the
-  pmbootstrap pipeline (`docker-build.sh`) and **boots fine** (verified on device
-  2026-06-28: `/proc/version` = `cc (Alpine 15.2.0) 15.2.0`). The earlier
+- **Toolchain:** the shipping kernel is built with **Alpine GCC 15.2** via the
+  pmbootstrap pipeline (`docker-build.sh`) and **boots fine** (checked on
+  `6.18.48-r34`, 2026-12-31: `/proc/version` says `Alpine 15.2.0`). The earlier
   "Arm GNU Toolchain 13.3.Rel1 only; GCC 15.x silently does not boot" rule applied
   to a hand-cross-compiled out-of-tree build and is **superseded** for this path.
   If you hand-build out of tree and hit a black screen, the 13.3 toolchain
@@ -705,13 +633,9 @@ Hard requirements discovered the painful way (details in `HANDOFF.md`):
 - **Size ceiling:** zImage + DTB must stay **<= 8 MB** (the boot partition; U-Boot
   rejects a larger write with `error=-27`). LZMA compression keeps the dual-core
   SMP image comfortably under it.
-- Kernel: mainline **6.18.48** + the patches in `kernel/patches/` (**44 as of
-  kernel `6.18.48-r2`**, shipped in v1.17.0 — the r2 bump is DTS-only, patch 0003
-  regenerated with the MSECURE fix for the RTC; v1.16.0 shipped `6.18.48-r1`, a
-  defconfig-only bump over `r0` of 2026-08-31 —
-  `CONFIG_CGROUP_PIDS` + `CONFIG_PSI`; the set is unchanged since r0, numbered
-  through 0046, with **0004 and 0032 absent because upstream carries them now**),
-  config `kernel/configs/steelhead_defconfig`.
+- Kernel: mainline **6.18.48** + the patches in `kernel/patches/` (their number is
+  in the README; **0004 and 0032 are absent because upstream carries them
+  now**), config `kernel/configs/steelhead_defconfig`.
   ⚠️ A patch applying with zero fuzz does **not** mean it compiles: three of them
   (0005, 0029, 0007) applied cleanly against 6.18 and did not build. Pre-flight a
   full local kernel build before booking the shared build volume.

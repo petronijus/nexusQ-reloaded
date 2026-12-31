@@ -55,7 +55,7 @@ before changing it — they hold the measurements the code was built on.
 
 | Command | What it does |
 |---|---|
-| `just setup` | install Python 3.14 for the tests, the git hooks, blame's ignore list, the app's packages; run the doctor |
+| `just setup` | install Python 3.15 for the tests, the git hooks, blame's ignore list, the app's packages; run the doctor |
 | `just doctor` | check this machine against the pinned toolchain, print every fix |
 | `just check` | fast lane (~25 s): formatting and linters, analyzer, docs check, Python, C, Dart and host shell tests |
 | `just ci` | full gate: `check`, the docker shell suites, the ALSA integration test, the Android build (and iOS on macOS) |
@@ -81,8 +81,9 @@ clean.
 kernel/        defconfig, DTS and the patch series over mainline (the DTS ships via a patch)
 pmos/          the aports: device-google-steelhead, linux-google-steelhead, firmware, one per daemon;
                ota-packages.list (what the OTA repo carries) and the fleet signing key (public half)
-userspace/     the daemons: nexusqd (LED ring, C), nq-healthd (C), nexusq-control, -mqtt,
-               -btagent, -setupd (Python), nexusq-alsa-vol (ALSA plugin), -kernel-ota, -rootfs-ab (shell)
+userspace/     our code: nexusqd (LED ring, C), nq-healthd (C), nexusq-control, -mqtt, -btagent,
+               -setupd, -setup (Python), nexusq-alsa-vol (the volume curve, ALSA plugin),
+               -kernel-ota, -rootfs-ab (shell), -sgx (GPU blobs and start-up)
 companion/app/ Flutter companion app (Android + iOS); PROTOCOL.md next to it
 scripts/       build, release, flashing and diagnostic helpers; scripts/diag/ the on-device diag tooling
 tests/         repo-level tripwires (aport source lists, copies that must stay identical)
@@ -104,7 +105,7 @@ docs/          the dated engineering record, one note per finding
   semver track, independent of the image releases, and is bumped for every
   APK handed to a phone.
 - Toolchain pins: Flutter 3.47.5, ktlint 1.8.0, ruff 0.16.9 (in
-  `tools/dev/format.sh`), Python 3.14 for the host tests (the device's).
+  `tools/dev/format.sh`), Python 3.15 for the host tests (the device's).
   `just doctor` checks them.
 - Formatting is automatic (pre-commit hook, and every agent write): ruff for
   Python (`ruff.toml`, 120 columns, target py39 because host tools meet older
@@ -112,7 +113,7 @@ docs/          the dated engineering record, one note per finding
   android_studio), shellcheck for shell (`.shellcheckrc`). C and Swift are
   written by hand in the surrounding style.
 - Shell on the device is busybox `sh`: POSIX plus what ash adds. Python on the
-  device is Alpine's 3.14 with the packaged modules only; no pip.
+  device is Alpine's 3.15 with the packaged modules only; no pip.
 - Tests: Python `unittest` (no pytest; the daemons are loaded with
   `SourceFileLoader`), C tests per Makefile, shell suites under `*/tests/`
   (`# needs: docker` in the header puts one in the docker lane), Dart

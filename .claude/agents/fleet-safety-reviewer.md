@@ -56,7 +56,7 @@ Read `AGENTS.md` first, then review the change you are given (default
    repo, a log or a doc. Commits use petronijus@bastla.com only.
 7. **Device limits.** Two Cortex-A9 cores: no unbounded loops or busy polls;
    anything periodic justifies its wakeup rate (idle power is measured).
-   Python on the device is Alpine's 3.14 with only the packaged modules
+   Python on the device is Alpine's 3.15 with only the packaged modules
    (stdlib, py3-dbus, py3-gobject3); no pip. Audio: nothing raises volume,
    un-mutes the 25 W amplifier or plays a test tone on its own.
 8. **Test obligation.** Host tests (`just ci`) are necessary, not enough: a

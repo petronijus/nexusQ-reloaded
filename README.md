@@ -13,9 +13,10 @@
 
 A discontinued Android curio with no apps, no recovery, and a sealed bootloader —
 turned into a **dual-core postmarketOS media player** with Spotify&nbsp;Connect,
-**AirPlay**, **Roon**, **Bluetooth A2DP**, **USB audio-in** (the orb as a USB DAC),
-a beat-reactive **32-LED ring**, an **on-demand Wayland desktop** you can drive with
-a **BT mouse&nbsp;+&nbsp;keyboard**, a 1.2&nbsp;GHz CPU, **NFC tap-to-send**, and a
+**AirPlay**, **Roon**, **Sendspin** (Music Assistant), **Bluetooth A2DP**,
+**USB audio-in** (the orb as a USB DAC), **one volume** for all of them,
+a beat-reactive **32-LED ring**, an **on-demand Wayland desktop** drawn by the GPU
+that you can drive with a **BT mouse&nbsp;+&nbsp;keyboard**, **NFC tap-to-send**, and a
 **phone/desktop companion remote** that doubles as the screenless orb's
 **Bluetooth settings panel** — it **can be updated over the air via the app** and
 **streams its health to Home Assistant over MQTT**.
@@ -49,34 +50,37 @@ notes in [`docs/`](docs/).
 
 | Subsystem | Status | Notes |
 |---|:---:|---|
-| 🐧 **Boot** — mainline 6.18 LTS + postmarketOS (systemd) | ✅ | daily-usable from a clean flash; 6.18.48-r17 since v1.19.0 (6.12.12 → 6.18 in v1.15.0, upstream-supported to Dec 2028); boot log kept clean since v1.6.10, and since v1.17.0 `dmesg -l err,warn` is **empty** — the last line standing was the stopped RTC |
+| 🐧 **Boot** — mainline 6.18 LTS + postmarketOS (systemd) | ✅ | daily-usable from a clean flash; kernel 6.18.48-r34 since v2.3.0 (6.18 LTS since v1.15.0, upstream-supported to Dec 2028); `dmesg -l err,warn` is **empty** (since v1.17.0, checked again on v2.5.0) |
 | ⚡ **Dual-core SMP** | ✅ | both Cortex-A9 cores online (`nproc=2`) · v1.2.0; since kernel r12 CPU1 also gets the Cortex-A9 errata workarounds (742230/743622/751472) the secure firmware sets on CPU0 — it ran without them before (patch 0050) |
 | 💤 **Deep CPU idle** (C2/C3 — both cores OFF) | ✅ | **on by default since kernel r17**, as on stock: stock's own table (C2 = CPUs OFF + MPU/CORE inactive, C3 = MPU/CORE retention) with Bluetooth, audio and WiFi alive. Cleared by an 8 h soak (86 % of idle in C3, no hang, no WiFi repair) and an hour of playback (0 XRUNs). `echo 1 > /sys/devices/system/cpu/cpu[01]/cpuidle/state{1,2}/disable` takes a state out at runtime; healthd reports `cstate_*`/`qos_us`. CORE itself stays ON while USB is up — as on stock. [design + story](docs/2026-09-20-sleep-states-design.md) |
 | 🚄 **CPU freq scaling** 350 → **1200 MHz** | ✅ | DVFS since v1.4.0; an idle box sits at 350 MHz ~90 % of the time even with a USB host attached and not playing · device r90 (2026-08-30) |
 | 🔊 **TAS5713 25 W speaker** | ✅ | audible since v1.6.13 (McBSP2 pinmux); playback crackle closed in v1.8.1 (sDMA priority + DPLL_ABE relock) |
-| 🎵 **Spotify Connect** (librespot) | ✅ | advertises **"Nexus Q"**, one movable PulseAudio input · v1.6.15 |
-| 🍏 **AirPlay** (shairport-sync) | ✅ | a PA input like librespot, avahi-advertised, ports pinned · v1.11.0 |
-| 🎼 **Roon Bridge** (Roon Ready) | ✅ | glibc/Mono in a bwrap sandbox over a baked Debian base; validated against a real Core; default-OFF · v1.11.0 |
+| 🎵 **Spotify Connect** (librespot) | ✅ | advertises the Q under its own name, one movable PulseAudio input · v1.6.15; rides out a dropped connection (v2.1.3) and hears volume changes made elsewhere (v2.5.0) |
+| 🍏 **AirPlay** (shairport-sync) | ✅ | a PA input like librespot, avahi-advertised, ports pinned · v1.11.0; Shairport Sync 5.5.2 with its security fixes since v2.0.2 |
+| 🎼 **Roon Bridge** (Roon Ready) | ✅ | glibc/Mono in a bwrap sandbox over a baked Debian base, validated against a real Core; default-OFF · v1.11.0; set the zone to *Fixed volume* |
+| 🎶 **Sendspin** (Music Assistant) | ✅ | Music Assistant's own protocol as another PA input, FLAC at ~7 % of a core; default-OFF · v2.4.0 |
 | 🎚 **USB Audio input** — the Q as a USB DAC | ✅ | the orb enumerates as a USB speaker (UAC2 gadget) and **mixes** into PA via a stable-clock snd-aloop hop, costs nothing while the host idles, and its capture source is pinned so another input cannot steal it · v1.15.1 · device r92 |
 | 🔊 **Audio output selection** | ✅ | speaker / optical / HDMI = the PA default sink, picked from the app · v1.7.0 |
-| 🔴 **LED music visualizer** | ✅ | 5 visualisations + breathing themes, volume-independent AGC; stops rendering into a blanked ring on a silent tap since nexusqd r14 |
-| 📱 **Companion app** + LAN control bridge | ✅ | Flutter remote **and** the screenless orb's BT settings panel; Android + iOS (first-time setup and self-update stay Android-only); MQTT health panel; own version track |
-| 🔄 **OTA updates via the app** | ✅ | signed apk repo on GitHub Pages: daemons, system, **kernel** (CLI only, `nq-kernel-ota` — not in the app yet; health-gated trial slot, keeps the unit's identity since r5 · 2026-09-05) and A/B rootfs — no cable · v1.12.0+ |
-| 📊 **MQTT health telemetry** | ✅ | `nexusq-mqtt` publishes retained health + HA discovery (28 health entities, incl. WiFi repairs, deep idle and diagnostics mode), drives the LED ring and the volume and installs system updates from HA; the app is the only credential provisioner (PROTOCOL §13) |
+| 🎛 **One volume** | ✅ | the dome, the app, Home Assistant, Spotify, AirPlay, Sendspin and a Bluetooth sender move the same level (v2.0.0, Bluetooth v2.5.0), in steps even in dB: 0.6–0.7 dB a point (v2.5.0) |
+| 🔴 **LED ring** — music visualizer | ✅ | 5 visualisations + breathing themes, volume-independent AGC; follows the daylight and a schedule (v2.0.0), shows the real volume level (v2.5.0) |
+| 📱 **Companion app** + LAN control bridge | ✅ | Flutter remote **and** the screenless orb's BT settings panel; Android + iOS (first-time setup and self-update stay Android-only); health panel, Wi-Fi and Bluetooth switches (v2.3.0); own version track |
+| 🔄 **OTA updates via the app** | ✅ | signed apk repo on GitHub Pages: daemons, system, **kernel** (CLI only, `nq-kernel-ota` — not in the app yet; health-gated trial slot) and A/B rootfs — no cable · v1.12.0+; the Q says when a release is out (v2.0.0) and shows the update as it runs (v2.1.3) |
+| 📊 **MQTT health telemetry** | ✅ | `nexusq-mqtt` publishes retained health + HA discovery (32 health entities, incl. WiFi repairs, deep idle and diagnostics mode); Home Assistant also drives the LED ring, the volume and the radios and installs updates; set up from the app or on the Q itself |
 | 🖥 **HDMI desktop** (LXQt · Wayland) | ✅ | on demand from the app — the `user` linger keeps music playing when it stops · v1.10.0; composited on the GPU since v2.1.0, with Pixman as the fallback, see the GPU row |
-| 📶 **WiFi** (BCM4330, 5 GHz) | ✅ | runs **stock's own firmware** (5.90.125.0) since firmware r3 — the linux-firmware blob stopped receiving unicast every few minutes; 5.8 h with zero drops after the switch; ~13–16 Mbit/s bulk. Factory MAC pinned in DT, `roamoff=1`; the watchdog still repairs a dead link, and every repair shows up in Home Assistant. [story](docs/2026-09-23-wifi-unicast-wedge-firmware.md) |
-| 🔵 **Bluetooth** + **A2DP audio** | ✅ | reliable since v1.8.0 (BT UART `max-speed`, patch 0040); Just-Works pairing via the permanent `nexusq-btagent` |
+| 📶 **WiFi** (BCM4330, 5 GHz) | ✅ | runs **stock's own firmware** (5.90.125.0) since firmware r3 — the linux-firmware blob stopped receiving unicast every few minutes; 5.8 h with zero drops after the switch; ~13–16 Mbit/s bulk. Each unit derives its own MAC on first boot (v2.0.0), `roamoff=1`; the watchdog still repairs a dead link, and every repair shows up in Home Assistant. [story](docs/2026-09-23-wifi-unicast-wedge-firmware.md) |
+| 🔵 **Bluetooth** + **A2DP audio** | ✅ | reliable since v1.8.0 (BT UART `max-speed`, patch 0040); Just-Works pairing via the permanent `nexusq-btagent`; the sender's volume keys and the Q's volume follow each other (v2.5.0) |
 | 🖱 **BT pairing from the app** — both directions | ✅ | phone in (A2DP) *and* mouse/keyboard out; `bonded` (not `paired`) is the survives-a-reboot truth · v1.10.0 |
 | 📲 **App-driven onboarding** (NFC → BT → WiFi) | ✅ | tap the dome → bonded encrypted RFCOMM → WiFi join; the pairing window fails closed · v1.9.0 |
+| 🧭 **Setup without a phone** | ✅ | `nexusq-setup`, the same onboarding on the HDMI console, the desktop or over ssh · v2.2.0; a USB keyboard over OTG is not tried with a real one yet |
 | 🔐 **SSH** (ethernet / USB-gadget / WiFi) | ✅ | key-based root; RNDIS net + ACM console on the gadget · v1.6.6 |
 | ⚡ **Fastboot over ssh** | ✅ | `systemctl reboot --reboot-argument=bootloader` → fastboot in ~15 s (patch 0044, stock SAR-RAM reboot reason) · v1.11.0 |
-| 🐍 **python3** on-device | ✅ | flash-verified · v1.6.0 |
+| 🐍 **python3** on-device | ✅ | flash-verified · v1.6.0; Python 3.15 since v2.5.0 |
 | 🌡 **TMP101 temperature sensor** | ✅ | |
-| ⏰ **RTC** (TWL6030) | ✅ | runs since kernel 6.18.48-r2 (v1.17.0) — MSECURE was never driven high, so every RTC write was dropped. Time now survives a reboot (measured); no backup cell, so a mains unplug still resets it until NTP |
+| ⏰ **RTC** (TWL6030) | ✅ | runs since kernel 6.18.48-r2 (v1.17.0) — MSECURE was never driven high, so every RTC write was dropped. Time survives a reboot; no backup cell, so after a mains unplug it is unset until NTP |
 | 📡 **NFC tap-to-send** (PN544) | ✅ | reverse-HCE — the phone hosts the card, the Q is the ISO-DEP reader (patch 0037) · v1.7.0 |
 | 🎮 **GPU / 3D acceleration** (PowerVR SGX540) | ✅ | the HDMI desktop's compositor (labwc) renders on the GPU since v2.1.0: the GPL `pvrsrvkm` 1.17 kernel module, TI's closed DDK userspace blobs and mesa-sgx (GLES2). The clock scales 153.6 / 307.2 / 384 MHz like stock; glmark2 scores 91, against 5 on llvmpipe ([measurements](docs/gpu-sgx540/performance-2026-10-13.md)). No TI binary ships in the image: each unit fetches the blobs itself, and the desktop runs on Pixman until they are there. Programs inside the desktop still render on the CPU. There is still no open GLES driver for Series5; Mesa's `powervr` covers Rogue (Series6+) only. [how it works](docs/gpu-sgx540/route-a-musl-2026-10-12.md) |
 | 🔈 **HDMI audio** | ✅ | selectable output since v1.18.0 — the video output is held up (HDMI carries audio only inside a video stream), offered only when the EDID says the sink takes audio; a sleeping sink must be switched on by hand |
-| 🌐 **Ethernet** (LAN9500A) | ✅ | cold-boot reliable since v1.6.8 (pinmux); the default deploy path (~80 Mbit/s); no MAC EEPROM → random MAC per boot |
+| 🌐 **Ethernet** (LAN9500A) | ✅ | cold-boot reliable since v1.6.8 (pinmux); ~80 Mbit/s; everything works on the cable with the Wi-Fi off, and `eth0` keeps its factory MAC, so its address stays · v2.3.0 |
 | 💿 **TOSLINK / SPDIF** | ✅ | mainline McASP DIT, selectable output; PA pinned to 48 kHz so the DIT locks · v1.6.15 |
 | 🎧 **TWL6040 headset codec** | ⚪ | unpopulated/unused on steelhead by design — the stock kernel never drove it |
 
@@ -84,14 +88,16 @@ notes in [`docs/`](docs/).
 
 ## 🎵 The signal path
 
-How a tap on your phone becomes sound **and** light — the heart of the v1.6.x work:
+How a tap on your phone becomes sound **and** light:
 
 ```mermaid
 flowchart LR
     P([📱 Phone<br/>Spotify app]) -->|mDNS · Spotify Connect| L[librespot<br/>“Nexus Q”]
     P -.->|🔵 Bluetooth A2DP · v1.8.0| B[bluez_source<br/>s24le · 48 kHz]
+    M([🎶 AirPlay · Roon<br/>Music Assistant]) -->|LAN| X[shairport-sync<br/>Roon Bridge<br/>sendspin-cli]
     U([💻 Host<br/>USB audio out]) -.->|🎚 UAC2 gadget · v1.12.0| UC[UAC2Gadget<br/>capture → nexusq-uac2-in]
     L -->|--device pulse| PA{{PulseAudio<br/>hub · 48 kHz}}
+    X --> PA
     B -.->|loopback| PA
     UC -.->|alsaloop → snd-aloop · usb_in| PA
     PA -->|default sink| S([🔊 TAS5713<br/>25 W speaker])
@@ -105,8 +111,8 @@ flowchart LR
     style L fill:#1db954,stroke:#1db954,color:#fff
 ```
 
-**PulseAudio is the hub**: every input (librespot, AirPlay, Roon, BT A2DP, USB) is
-a PA client, and the active **output** — TAS5713 speaker, optical SPDIF, or HDMI —
+**PulseAudio is the hub**: every input (librespot, AirPlay, Roon, Sendspin, BT A2DP,
+USB) is a PA client, and the active **output** — TAS5713 speaker, optical SPDIF, or HDMI —
 is the PA default sink, chosen from the companion app. USB is the orb's only
 no-solder digital *input* — every built-in port is an output, and since v1.15.1
 each input's **capture side is pinned to its own source**, so a newly appearing
@@ -188,22 +194,36 @@ One build at a time: the work volume is single-writer. Working on the code
 itself — `just check` (formatting, analyzers, docs, unit tests), the tests,
 the git hooks, the toolchain — is [docs/development.md](docs/development.md).
 
-It builds the kernel (mainline 6.18.48 + **44 patches** in `kernel/patches/`), the
-device daemons (`nexusqd` · `nexusq-control` · `nexusq-btagent` · `nexusq-setupd` ·
-`nexusq-mqtt`), and a full systemd rootfs, then repacks a ramdisk-less boot image
-and verifies the result by **mounting** it. Every package cross-compiles since
-v1.15.0 — a full image in **6 min 39 s**, where qemu emulation took 68 minutes.
-Build notes and the hard-won gotchas live in `HANDOFF.md`. (⚠️ The daemon build **phase order is
-load-bearing**: `nexusq-btagent` must build *before* `nexusq-setupd`, which depends
-on it — the reverse order fails every clean build on checksums.)
+It builds the kernel (mainline 6.18.48 + **80 patches** in `kernel/patches/`), our
+daemons and tools, the packages we carry instead of Alpine's (`librespot`,
+`shairport-sync`, `alsa-utils`, `speexdsp`), the GPU's kernel-side and Mesa packages and a full systemd
+rootfs, then repacks the boot image with the small initramfs that picks the A/B
+slot, and verifies the result by **mounting** it. Every package cross-compiles
+since v1.15.0. A build that fails after its packages is taken up again with
+`NEXUSQ_RESUME=1`. Build notes and the hard-won gotchas live in `HANDOFF.md`.
+(⚠️ The daemon build **phase order is load-bearing**: `nexusq-btagent` must build
+*before* `nexusq-setupd`, which depends on it — the reverse order fails every
+clean build on checksums.)
 
 ```
-kernel/      dts · defconfig · 44 patches over mainline, numbered to 0046 (the DTS ships VIA the patches — edit a patch, not just kernel/dts/)
-pmos/        device-google-steelhead · linux-google-steelhead · firmware · nexusqd · nexusq-control · nexusq-btagent · nexusq-setupd · nexusq-mqtt · speexdsp · ota-packages.list + the fleet signing key
-userspace/   nexusqd (LED-ring daemon) · nexusq-control (LAN bridge) · nexusq-btagent (BT pairing agent) · nexusq-setupd (BT WiFi provisioning) · nexusq-mqtt (MQTT health telemetry)
-companion/   Flutter companion app + PROTOCOL.md (built on the phone, not in the image)
+kernel/      dts · defconfig · 80 patches over mainline, numbered to 0082 (the DTS ships VIA the patches — edit a patch, not just kernel/dts/)
+pmos/        the packages (aports):
+               the board   device-google-steelhead · linux-google-steelhead · firmware-google-steelhead
+               daemons     nexusqd · nexusq-control · nexusq-btagent · nexusq-setupd · nexusq-setup · nexusq-mqtt
+               volume      nexusq-alsa-vol
+               updates     nexusq-kernel-ota · nexusq-rootfs-ab
+               GPU         nexusq-sgx · nexusq-sgx-mesa
+               players     librespot · shairport-sync · sendspin-cli · nexusq-glibc-rt (Roon's sandbox)
+               overrides   alsa-utils · speexdsp
+             + ota-packages.list (what the OTA repo carries) and the fleet signing key's public half
+userspace/   our own code: nexusqd (LED ring) · nq-healthd (health log) · nexusq-control (LAN bridge) ·
+             nexusq-btagent (BT pairing, audio and volume) · nexusq-setupd (BT onboarding) · nexusq-setup (the wizard) ·
+             nexusq-mqtt (Home Assistant) · nexusq-alsa-vol (the volume curve) · nexusq-kernel-ota · nexusq-rootfs-ab ·
+             nexusq-sgx (fetches TI's GPU blobs) · nfc-experiments
+companion/   Flutter companion app + PROTOCOL.md (installed on the phone, not in the image)
 reverse-eng/ ground truth extracted from the factory kernel
-scripts/     diagnostics (nq-healthd, nq-collect, …)
+scripts/     build, release, flashing and diagnostics (nq-collect, …)
+tests/       repo-level tripwires · tools/dev/ formatter, docs check, toolchain doctor
 docs/        dated engineering record
 raw2simg.py  byte-exact all-RAW Android-sparse converter
 ```
@@ -268,7 +288,17 @@ One line per milestone; the full story of each is in [CHANGELOG.md](CHANGELOG.md
 1.19.0 ─ ✦ both cores asleep (C2/C3 on by default) · stock WiFi firmware ends the unicast wedge   2026-09-26
 2.0.0 ── ✦ A/B rootfs on every Q · one volume · a ring that follows the day · update alerts   2026-10-02
 2.0.1 ── ✦ a USB plug logs nothing · kernel OTA prunes dead module trees · memory watch   2026-10-04
-2.0.2 ── ✦ AirPlay on Shairport Sync 5.5.2 (security fixes) · no idle polling   2026-10-10   ← latest tag
+2.0.2 ── ✦ AirPlay on Shairport Sync 5.5.2 (security fixes) · no idle polling   2026-10-10
+2.1.0 ── ✦ the HDMI desktop renders on the SGX540 · GPU scales to 384 MHz          2026-10-14
+2.1.1 ── ✦ back to normal after a power cut — clock, console, first health sample  2026-10-14
+2.1.2 ── ✦ a red mute light · a calmer ring · alsaloop no longer spins a core      2026-11-01
+2.1.3 ── ✦ updates you can watch · Spotify survives a dropped connection           2026-11-16
+2.1.4 ── ✦ a wedged Wi-Fi chip brings itself back                                  2026-11-22
+2.2.0 ── ✦ set the Q up from its own screen · a quieter first sound                2026-12-04
+2.3.0 ── ✦ Ethernet without Wi-Fi, factory MAC on eth0 · a switch for each radio   2026-12-13
+2.3.1 ── ✦ the image release of 2.3.0, with its sound                              2026-12-14
+2.4.0 ── ✦ Roon plays 44.1 kHz tracks · steadier AirPlay · Sendspin                2026-12-19
+2.5.0 ── ✦ one volume everywhere, finer at low levels · Python 3.15                2026-12-29   ← latest release
 ```
 
 <sub>(v1.7.4 was an unusable crackle-bake artifact — never shipped; v1.8.0 is its working successor.)</sub>

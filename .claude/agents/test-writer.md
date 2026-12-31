@@ -21,7 +21,7 @@ is the nexusq-diag agent's job, and you say when a change needs it.
     `importlib.machinery.SourceFileLoader` and mock the edges (`subprocess`,
     sockets, file paths) — see `userspace/nexusq-control/tests/test_eq.py`.
     `unittest` only, no pytest: the device has no pytest, and the suites run
-    with `python -m unittest discover` on Python 3.14 (the device's).
+    with `python -m unittest discover` on Python 3.15 (the device's).
   - C: each daemon's tests are `tests/test_*.c` built by its Makefile
     (`make -C <dir> test`) against the real sources, with paths redirected by
     `-D` macros (see `userspace/nq-healthd/Makefile`).

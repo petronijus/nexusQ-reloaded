@@ -20,13 +20,10 @@ flutter run --dart-define=NEXUSQ_MOCK=true
 flutter run --dart-define=NEXUSQ_HOST=192.168.x.y
 ```
 
-`flutter test` runs the test suite (protocol/controller smoke test + the setup-wizard,
-BT-client and pairing-color tests — **still 14 as of 2026-07-16**; no new tests through
-v1.10.1); `flutter analyze` is clean.
+`flutter test` runs the suite in `test/`; `flutter analyze` is clean.
 
-> ⚠️ **`lib/screens/devices_screen.dart` (1.2.0+7) has NO tests of its own** — the 14
-> predate it and none cover it, nor the 1.3.1 debug-mode / poll-error changes. It was
-> verified on hardware only (Petr, 2026-07-15 / 07-16).
+> ⚠️ **`lib/screens/devices_screen.dart` has no test of its own.** Verify changes
+> to it on hardware.
 
 ## Build an APK
 
@@ -77,8 +74,8 @@ An app release is not done until **both** platforms carry the same
    `versionCode`, `notes`, `apkUrl`) so installed apps get offered it;
 3. **iOS**: `./release-ios.sh` on the MacBook — builds the IPA with the same
    version stamp, signs with the distribution profile and uploads to App Store
-   Connect with the team API key; it lands in TestFlight ("Internal" group,
-   Petr) in 5–15 min with no clicking (export compliance is answered in
+   Connect with the team API key; it lands in TestFlight (internal group
+   "Druzina") in 5–15 min with no clicking (export compliance is answered in
    `Info.plist`). `./release-ios.sh --no-upload` to only prove a change builds
    and signs. First run and prerequisites: `HANDOFF.md` → "iOS / TestFlight".
 
@@ -242,15 +239,8 @@ The app builds and runs on iOS (Flutter 3.44 / Xcode 26.6; `flutter build ios
 - **CocoaPods, not SPM:** `open_filex` has no Swift-Package-Manager support, so
   `ios/Podfile` + `Podfile.lock` + `macos/Podfile` exist and are tracked.
 - **Release mode is not supported on iOS simulators** — run debug on the sim;
-  release is for the physical device. Deploying to the physical iPhone is still
-  pending (cable + Developer Mode).
-- ⚠️ `test/connect_gate_setup_entry_test.dart` does **real mDNS I/O** and fails
-  on some networks with `SocketException: No route to host` — pre-existing and
-  environment-dependent, not an iOS regression (fails on a clean checkout too).
-  **Confirmed NOT hermetic 2026-08-10:** with a **live Q on the LAN** the
-  discovery finds the real bridge (it connected to `192.168.20.246:45015`) so
-  "Set up new device" is never offered and the test **fails whenever the device
-  is online** (passes when it's not). Needs a discovery seam/mock.
+  release builds reach a physical iPhone through TestFlight (see "Release"
+  above).
 
 ### Parity pass 2026-08-07 (v1.11.1)
 
@@ -342,23 +332,11 @@ fields) — `healthProblems()` is now top-level with the regression test
 `test/health_problems_test.dart`. Record:
 `../../docs/2026-08-10-mqtt-health-telemetry.md` (§7 = the follow-up).
 
-⏳ **UNRELEASED change in the working tree (2026-08-13) — the LED problem rule
-reads the device's verdict.** `healthProblems()` no longer thresholds the raw
-counter (`led_stall >= 6` → "LED ring frame is stalled"); it now checks
-**`s['led_stalled'] == true`** → *"LED ring is stalled"*. The old rule fired on
-**every idle Q permanently**: `led_stall` counts samples whose LED frame
-*content* is identical, which the screensaver does by design (locks at 300 s,
-blanks at 600 s) while the 1 Hz AVR keepalive re-commits the same bytes. The
-qualification now happens **on-device** (`nexusq-mqtt` **r2**, using the same
-distress co-signal `nq-healthd` uses), and a device too old to publish
-`led_stalled` raises **nothing** — silence beats a known-false alarm, and a dead
-daemon still surfaces via `nexusqd_alive`. `test/health_problems_test.dart` gained
-two regression tests (a payload with `led_stall: 9751` **and**
-`led_stalled: false` must be EMPTY; `led_stalled` fires only on a real boolean
-`true`, not `1`/`"yes"`/`null`); **6/6 pass** under `flutter test`.
-⚠️ **Not in any APK yet** — no `pubspec.yaml` version bump, no build, no
-`app-vX.Y.Z` GitHub release, no `../app-release.json` bump. The app self-installs
-OTA on Petr's phone, so **the release needs his approval**. Record:
+**The LED problem flag is the device's verdict** (app 2026-08-13):
+`healthProblems()` shows *"LED ring is stalled"* only for
+`led_stalled == true`, never from the raw `led_stall` counter, which also grows
+on an idle Q whose ring holds a static frame. A device too old to publish
+`led_stalled` raises nothing. Record:
 `../../docs/2026-08-13-led-stall-verdict-and-progress-window.md`.
 
 ## Setup wizard (onboarding step 1, added 2026-07-13 — device side released in v1.9.0)
@@ -450,27 +428,30 @@ works).
 
 ## Layout (`lib/`)
 
-- `theme/nexusq_theme.dart` — design system: Holo-Blue `#33B5E5` accent, off-black surfaces,
-  Roboto, spacing tokens.
-- `widgets/glowing_ring.dart` — the hero element: the Nexus Q sphere + equatorial LED arc, drawn
-  procedurally (`CustomPainter`), reacting to volume / theme / mute (no copyrighted PNGs).
-- `protocol/` — `models.dart` (state + the 7 LED themes), `client.dart` (interface),
-  `tcp_client.dart` (real line-JSON over TCP), `mock_client.dart` (in-process fake device).
-- `state/device_controller.dart` — `ChangeNotifier` mirroring device state, applying events,
-  exposing optimistic intents.
-- `screens/home_screen.dart` — v1 remote: ring + now-playing, transport, volume, theme picker,
-  brightness.
-- `update/` — the update flows (`update_coordinator.dart`), the phone app's own
-  apk updater (`app_update.dart`) and release alerts (`release.dart`,
-  `release_alerts.dart`, `release_background.dart`, `release_icons.dart`; the card
-  is `widgets/whats_new.dart`) — see "Release alerts" above.
-- `mqtt/` — `mqtt_settings.dart` (broker creds in the platform secure store) +
-  `health_mqtt.dart` (the `nexusq/health/#` subscriber feeding
-  `screens/health_screen.dart` — see "Health panel" above).
+- `theme/` — design system: Holo-Blue `#33B5E5` accent, off-black surfaces, each
+  platform's native font, spacing tokens.
+- `protocol/` — `models.dart` (state and the LED themes), `client.dart`
+  (interface), `tcp_client.dart` (line-JSON over TCP), `mock_client.dart`
+  (in-process fake device), `discovery.dart` (mDNS / Bonjour), `glance.dart` (the
+  picker's one-shot `getState`).
+- `state/device_controller.dart` — `ChangeNotifier` mirroring device state,
+  applying events, exposing optimistic intents.
+- `screens/` — `connect_gate`, `home_screen` (volume, output, lights, now playing,
+  EQ), `settings_screen` (name, network, streaming services, HDMI desktop,
+  Spotify account, health, updates, developer), `devices_screen` (Bluetooth
+  pairing), `health_screen`, `service_log_screen`, `debug_log_screen`.
+- `widgets/` — the Nexus Q sphere and ring (`device_sphere`, `glowing_ring`,
+  drawn without the copyrighted PNGs), `lights_section` with `ring_controls` and
+  `ambient_brightness`, `eq_card` with `eq_curve`, `network_section`,
+  `whats_new`. `models/eq.dart` holds the EQ response math.
+- `setup/` — the Bluetooth setup wizard. `nfc/` — NFC tap-to-connect.
+- `spotify/` — account link, Web API player, transport rules.
+- `update/` — the update flows and install jobs (`update_coordinator.dart`,
+  `update_job*.dart`), the app's own apk updater (`app_update.dart`) and release
+  alerts (`release*.dart`) — see "Release alerts" above.
+- `mqtt/` — broker credentials in the platform secure store and the health
+  subscriber — see "Health panel" above.
+- `debug/app_log.dart` — the in-app connection log.
 
-## v1 scope
-
-Minimal remote: volume/mute, LED theme + brightness, now-playing + transport. Everything else in
-the RE triage (outputs, fixed-level, sync delay, calibration, multi-room) extends the same protocol
-later. The real device bridge (`nexusq-control`) shipped in v1.6.3 (was "the next piece"
-when this was written) — see `../PROTOCOL.md` §6 and `../../userspace/nexusq-control/`.
+The control protocol is [`../PROTOCOL.md`](../PROTOCOL.md); the device side is
+[`../../userspace/nexusq-control/`](../../userspace/nexusq-control/README.md).

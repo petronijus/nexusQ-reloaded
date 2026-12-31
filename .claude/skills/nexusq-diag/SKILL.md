@@ -30,8 +30,8 @@ scripts/diag/nq-collect
 ```
 
 `nq-collect` will, on its own:
-1. find a working link to the device (`nqctl`: prefers the stable USB-net
-   `172.16.43.1`, falls back to WiFi `<device-wifi-ip>`; if nothing is up it tries
+1. find a working link to the device (`nqctl`: eth-direct `10.42.0.2` first, then
+   USB-net `172.16.43.1`, then WiFi `<device-wifi-ip>`; if nothing is up it tries
    `nqctl net-usb up` to bring the RNDIS gadget + host NAT online),
 2. run the comprehensive `nq-diag-snapshot` on the device,
 3. pull the `nq-healthd` time-series + events — or, if the running image predates
@@ -148,7 +148,7 @@ Findings are tagged by `kind`; interpret them like this:
   libpython on reflash. (v1.6.0 shipped a local default-linker python3 rebuild as a
   safety net; that override was **RETIRED 2026-08-17** — Alpine moved to 3.14.7 and apk
   compares `pkgver` before `pkgrel`, so it had silently gone inert — and the image now
-  ships **stock `python3 3.14.7-r0`**, gated at build time by
+  ships **stock `python3`** (3.15 since v2.5.0), gated at build time by
   `scripts/verify-libpython-clean.py`. A gold-linker workaround was tried and dropped as
   unnecessary.) Confirm on device with `python3 -S -c ''; echo rc=$?` — rc 139 = a
   pre-v1.6.0 corrupt python is flashed (needs a v1.6.0 all-RAW image), rc 0 = fixed. See
@@ -160,8 +160,9 @@ Findings are tagged by `kind`; interpret them like this:
   `set 0 255 0` while installing (transient, expected). The install restarts the daemons
   (incl. `nexusq-control`/`nexusqd`), so a **brief nexusqd/bridge restart just after an
   OTA is expected**, not a `nexusqd_restart` fault. A **full-system OTA**
-  (`installSystemUpdate`, §12b, control r21+) uses the **indeterminate `spin` spinner**
-  (not the bar) and may **reboot** when base libc/init churns — a reboot/fresh uptime
+  (`installSystemUpdate`, §12b, control r21+) shows the job's progress bar too (since
+  r70; a spin only while preparing and applying) and may **reboot** when base
+  libc/init churns — a reboot/fresh uptime
   right after a System update is expected. See
   `docs/2026-08-02-device-ota-and-wifi-nogw-heal.md` +
   `docs/2026-08-02-full-system-ota-and-glibc-rt-split.md`.
@@ -260,7 +261,7 @@ Findings are tagged by `kind`; interpret them like this:
   with EINVAL until the first NTP sync writes the RTC — expected, not a
   regression; the clock must NOT jump back to 2000 ("Time jumped backwards"),
   and on a warm reboot after the sync the RTC must read real time again. **On ≤ r1** (v1.16.0 images until they
-  take the kernel OTA; r2 is not yet published) and on any unit's first boot
+  take the kernel OTA) and on any unit's first boot
   after a mains unplug: until NTP syncs the clock is systemd's compiled-in
   `TIME_EPOCH` = the systemd package's **build date** (261.2-r1 → 2026-08-23),
   so **pre-NTP journal timestamps are the build date** — reason from monotonic
@@ -294,8 +295,9 @@ Findings are tagged by `kind`; interpret them like this:
   r7)** — the ALSA `type multi` fan-out is gone. librespot is a PA INPUT (USER unit,
   `--device pulse`); the active OUTPUT (speaker/SPDIF/HDMI) = the PA **default sink**,
   switched from the app via `setOutput` (`pactl set-default-sink` + move sink-inputs +
-  amp Speaker safety toggle + default-source→`<sink>.monitor`). Volume/mute = `pactl`
-  on the active sink. Both sinks run **48000 Hz** (`50-nexusq-48k.conf`; 44.1 kHz
+  amp Speaker safety toggle + default-source→`<sink>.monitor`). The level goes through
+  `nexusq-volume` (the Q's 0..100 on its own dB curve, control r85); mute is
+  `pactl`. Both sinks run **48000 Hz** (`50-nexusq-48k.conf`; 44.1 kHz
   detunes the McASP DIT). The LED visualizer reads the active `<sink>.monitor` via
   `arecord -D pulse` + an **AGC** (`AGC_TARGET 0.15`) so it reacts to music at any
   volume. Presence is a separate raw-level detector with a 0.75 s hold (nexusqd r28) —
@@ -347,11 +349,11 @@ Findings are tagged by `kind`; interpret them like this:
   (deafening). Fix = kernel 0038 (Master dB-scale shift, on device) **plus** device
   **r35** post-install `sed`ing `[Element Speaker] volume = merge → volume = zero`
   (pins Speaker at unity). **Healthy tell:** `amixer`/`pactl` shows Speaker (numid 2)
-  at **0 dB**, Master (numid 1) carrying the range; measured PA 50 % ≈ +6 dB, 100 % =
-  +24 dB. Speaker at +24 dB / total +48 dB = the merge-stacking regressed. Also
+  at **0 dB**, Master (numid 1) carrying the range; measured PulseAudio 50 % ≈ +6 dB, 100 % =
+  +24 dB (PulseAudio's percent, not the Q's). Speaker at +24 dB / total +48 dB = the merge-stacking regressed. Also
   **nexusq-control r8** = dial→app volume sync (`pactl subscribe` → `volumeChanged`).
   r35 + r8 shipped via v1.7.3 and are **in the flashed image since the v1.8.x
-  full-rootfs flashes** (was "not yet flashed" as of 2026-07-08).
+  full-rootfs flashes**.
   See `docs/2026-07-08-audio-volume-scale-and-bootlog-cleanup.md` §4.
 - **Bluetooth A2DP RELIABLE (v1.8.0, kernel r40 / device r38)** — root cause of every
   past "BT won't stay connected / phantom Connected / corrupt-burst audio" was a
@@ -469,7 +471,8 @@ Findings are tagged by `kind`; interpret them like this:
   so a modern HCE phone (SAK 0x20) is reachable — without it the chip returns
   `ANY_E_NOK`. See `docs/2026-07-08-nfc-tap-to-send-reverse-hce.md`.
 - **HDMI-audio card / PulseAudio** — the `omap-hdmi-audio` ALSA card is a
-  snd-soc-dummy-DAI (not a usable sink; HDMI is desktop video only). Since
+  snd-soc-dummy-DAI that PA does not auto-probe; HDMI is still a selectable audio
+  output since v1.18.0 (`setOutput hdmi`, `nq-hdmi-hold.service`, PROTOCOL §4). Since
   **v1.6.9** PA ignores it via a `PULSE_IGNORE` udev rule, so
   `module-alsa-card: Failed to find a working profile` no longer fires. If it
   recurs it's a regression. **Lesson — ALSA card indices are probe-order
@@ -491,25 +494,13 @@ Findings are tagged by `kind`; interpret them like this:
   `alsa_output.platform-sound-tas5713.stereo-fallback` (NOT `…snd_aloop…`). Red
   cross / "Connection refused" from `pactl` = PA not running = regression. See
   `docs/2026-07-07-desktop-audio-pulseaudio-fix.md`.
-- **pstore** (crit) — a previous boot panicked. ⚠️ **The finding and the `PSTORE`
-  snapshot section are both looking in the wrong place (2026-09-20).**
-  ~~Remember pstore only survives a *warm* reboot.~~ **False.** ramoops captures
-  crashes correctly and always did; `systemd-pstore.service` copies every record
-  to **`/var/lib/systemd/pstore/`** at boot and then **unlinks it from
-  `/sys/fs/pstore`** (`Unlink=yes`, the default), so pstorefs is empty a second
-  after boot **by design**.
-  - **Read crashes from `/var/lib/systemd/pstore/`, never `/sys/fs/pstore`**, and
-    **never read an empty pstorefs as "no crash" or "the reset was clean"**:
-    `ls -la /var/lib/systemd/pstore/` then
-    `grep -i "Kernel panic" /var/lib/systemd/pstore/dmesg-ramoops-*`.
-    A verified capture (deliberate `sysrq` panic, 2026-09-20): `dmesg-ramoops-0`
-    76 075 B with `Kernel panic - not syncing: sysrq triggered crash` +
-    `unwind_backtrace`, and `console-ramoops-0` 19 357 B.
-  - **The tooling has not caught up** — `nq-healthd` (`PSTORE "/sys/fs/pstore"`,
-    the `pstore` telemetry field and the `pstore_new` crit), `nq-diag-snapshot`'s
-    `PSTORE` section and `scripts/device-nexus-diag.sh` all count the drained
-    directory, so **`pstore: 0` from any of them means nothing**. Check the
-    archive by hand until they are fixed.
+- **pstore** (crit) — a previous boot panicked. The dumps are in
+  **`/var/lib/systemd/pstore/`**: `systemd-pstore.service` copies every ramoops
+  record there at boot and unlinks it from `/sys/fs/pstore` (`Unlink=yes`, the
+  default), so an empty pstorefs is **by design** and never means "no crash" or "the
+  reset was clean". The `pstore` telemetry field, the `pstore_new` crit and
+  `nq-diag-snapshot`'s `PSTORE` section read the archive (since device r105). By
+  hand: `grep -i "Kernel panic" /var/lib/systemd/pstore/dmesg-ramoops-*`.
   - Zone counters reading 0 in raw DRAM after a reset are ramoops having
     *successfully* recovered and zapped the zone, not a lost buffer. See
     `docs/2026-09-20-sleep-states-design.md` §4i.

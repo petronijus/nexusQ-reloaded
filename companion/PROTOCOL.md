@@ -49,8 +49,11 @@ All messages are a single JSON object.
 { "id": 7, "ok": true, "result": { "volume": 42, "muted": false } }
 { "id": 7, "ok": false, "error": { "code": "bad_params", "message": "volume out of range" } }
 ```
-Error codes: `bad_params`, `unknown_method`, `unavailable` (subsystem not ready, e.g. librespot
-down), `internal`, `forbidden` (a §17 local-setup method asked by a client that is not on the Q).
+Error codes: `bad_request` (a missing or invalid parameter), `bad_params` (what the §14 EQ methods
+answer instead), `unknown_method`, `unavailable` (subsystem not ready, e.g.
+librespot down), `busy` (another install or apk operation is running), `conflict` (refused in the
+current state), `timeout`, `internal`, `forbidden` (a §17 local-setup method asked by a client that
+is not on the Q). A section may add its own codes (§8.3, §9.8).
 
 **Event** (device→client, no `id`):
 ```json
@@ -140,9 +143,12 @@ first. So:
 - during a **Bluetooth** connection the sender's volume (AVRCP absolute volume)
   and the Q's are one, both ways: a volume key arrives here as `volumeChanged`,
   and a settled change of the Q goes to the sender. On connect the Q's wins.
-- **Spotify** learns the Q's volume at its next play (librespot re-reads its
-  mixer then). The app also sends its own slider value through the Spotify Web
-  API on release (`PUT /me/player/volume`), while Spotify plays here.
+- **Spotify** is told about every volume change made elsewhere (the dome, Home
+  Assistant, the app, a remote) by librespot itself, about half a second after
+  the last one (`librespot` r102,
+  `../docs/2026-12-29-spotify-hears-the-dome.md`). The app also sends its own
+  slider value through the Spotify Web API on release (`PUT /me/player/volume`),
+  while Spotify plays here.
 
 ### Audio output  (→ PulseAudio default sink + move-sink-input, see §6)
 | Method | params | result | Event emitted |
@@ -329,15 +335,14 @@ calibration, the stock UDP beacon for cross-compat. All extend this same envelop
 graduated from reserved to implemented: see `listOutputs`/`setOutput` above.)_
 
 ## 6. Device-side wiring (informative — see the gap analysis in the RE doc §9)
-- **Audio topology** → PulseAudio is the hub: each **input** (librespot now; BT-A2DP / Tidal /
-  casting later) is a PA client, and the **output** is the PA default sink. PA runs in the
+- **Audio topology** → PulseAudio is the hub: each **input** (Spotify, AirPlay, Roon, USB Audio,
+  Sendspin, Bluetooth A2DP) is a PA client, and the **output** is the PA default sink. PA runs in the
   uid-10000 `user` session; the root bridge reaches it via `pactl` with `PULSE_SERVER`/`PULSE_COOKIE`.
-- **Volume/mute** → `pactl set-sink-volume`/`set-sink-mute` on the **active output's sink** (read
-  back with `get-sink-volume`/`get-sink-mute`), so the knob is input-agnostic and follows the output.
-  Mute also sends nexusqd `muted 0|1` so the device **mute LED** matches the app (the same LED the
-  hardware mute key lights). _(Follow-up tuning: the TAS5713 amp gain is very hot/steep — app ~8% is
-  already deafening — so a usable-range gain cap on the TAS5713 `Master`/`Speaker` control is planned;
-  v1 is plain linear %.)_
+- **Volume/mute** → the level goes through `nexusq-volume` (`get` / `set`), which maps the Q's
+  0..100 onto the **active output's sink** on the Q's own dB curve
+  (`../userspace/nexusq-alsa-vol/nexusq_vol_curve.h`), so the knob is input-agnostic and follows the
+  output. Mute is `pactl set-sink-mute`. Mute also sends nexusqd `muted 0|1` so the device **mute
+  LED** matches the app (the same LED the hardware mute key lights).
 - **Output routing** → `pactl set-default-sink <sink>` (new streams) **+** `move-sink-input` for every
   current sink-input (so a playing stream follows). Known sinks: `alsa_output.platform-sound-tas5713.*`
   → `speaker`, `alsa_output.platform-sound-spdif.*` → `spdif`, an HDMI sink → `hdmi` (usually
@@ -471,11 +476,12 @@ platform channel is the client (see the onboarding plan, Task 5/Task 9–10).
 ### 8.2 When it runs
 
 `nexusq-setupd.service` (`Type=simple`, `Restart=on-failure`, `RestartSec=3`) is
-gated by `ExecCondition=/usr/bin/nexusq-setup-needed`, which exits 0 (run) when
-**either**:
+gated by `ExecCondition=/usr/bin/nexusq-setup-needed`, which exits 0 (run) when:
 - `/run/nexusq-setup.force` exists, **or**
 - a **SUCCESSFUL** `nmcli -t -f TYPE connection show` lists no `802-11-wireless`
-  NetworkManager connection profile (fresh/unprovisioned boot).
+  NetworkManager connection profile (fresh/unprovisioned boot), **and** the Q is
+  not one that already finished setup and is on a cable (`"done": true` in
+  `/etc/nexusq/setup.json` together with an Ethernet port that has carrier, §17).
 
 and exits 1 (skip) otherwise.
 
@@ -544,8 +550,9 @@ WiFi-join failures.
 
 `setWifi` validates everything (ssid/psk/security) **before** any side effect
 (LED, profile delete/create), so a malformed request can never destroy an
-existing WiFi profile before failing. On any join failure it deletes the
-half-created `wifi` NM profile before returning the error, so a retry starts clean.
+existing WiFi profile before failing. The network is joined under a staging
+profile that replaces `wifi` only once it is up (setupd r9). On a join failure
+setupd deletes the staging profile and brings the previous network back up.
 WiFi credentials (`psk`) are never logged, and are never allowed into an error
 `message` string (nmcli subprocess errors are classified via `classify_nm_error`,
 never stringified raw).
@@ -797,7 +804,7 @@ This **supersedes** §8.6's `Pairable == Discoverable` wording and the spec's §
 `pair_failed` (BlueZ refused/aborted the bond, or the target never appeared within
 the 25 s discovery deadline — usually "is it in pairing mode?"), `not_found`
 (unknown MAC on remove), `unavailable` (btagent socket unreachable, bluetoothd down,
-or Connect/Disconnect refused), `bad_params` (missing/invalid `mac`).
+or Connect/Disconnect refused), `bad_request` (missing/invalid `mac`).
 
 ## 10. Desktop on demand — v1.10.0
 
@@ -833,9 +840,9 @@ timeout here would report a false failure, so `set_desktop` allows 60 s.
 Each streaming INPUT is an independent uid-10000 systemd USER unit, so the box can
 run only what its owner wants — one runs only Spotify, another only Roon+AirPlay —
 and nothing runs unless switched on (the resource policy: an off service costs no
-memory or CPU). The choice is **persistent** across reboots. As of the post-v1.11.0
-dev line there are **four** inputs: Spotify, AirPlay, Roon, and **USB Audio** (the Q
-as a USB DAC).
+memory or CPU). The choice is **persistent** across reboots. The inputs are Spotify,
+AirPlay, Roon, **USB Audio** (the Q as a USB DAC) and **Sendspin** (Music
+Assistant's player).
 
 | Method | Params | Result |
 |---|---|---|
@@ -865,26 +872,30 @@ AND a genuinely-off unit (`roon` at rest) — it cannot tell them apart. Only
 below keep active-state and boot-state in sync, `is-active` also reflects the
 persistent choice after a reboot.
 
-### 11.2 ON = `enable --now`, OFF = `mask --now`
+### 11.2 ON = `enable --now`; OFF = `mask --now` or `disable --now`
 
 - **ON**: `systemctl --user unmask <u>` (clear any prior off — `enable` refuses a
   masked unit) then `enable --now`. Runs now AND on boot.
-- **OFF**: `systemctl --user mask --now`. Stops now AND won't start on boot.
-  `mask` (not `disable`) is required: `librespot`/`shairport` ship **default-ON**
-  via a `/usr/lib/systemd/user/default.target.wants` **vendor** symlink that a
-  plain `disable` cannot remove; a `mask` in the user's own config
-  (`/home/user/.config/systemd/user`) overrides it. Since device r103 (2026-09-19)
-  `/home/user/.config/systemd` is bind-mounted from the per-unit persist store on
-  the `cache` partition, so the choice also survives a **reflash**; before r103 a
-  reflash reset all services to the image defaults (Spotify + AirPlay on, Roon +
-  USB Audio off) — `docs/2026-09-19-the-flash-that-forgot-the-unit.md`.
+- **OFF, `vendor_on` services** (`spotify`, `airplay`): `systemctl --user mask
+  --now`. Stops now AND won't start on boot. `mask` (not `disable`) is required:
+  `librespot`/`shairport` ship **default-ON** via a
+  `/usr/lib/systemd/user/default.target.wants` **vendor** symlink that a plain
+  `disable` cannot remove; a `mask` in the user's own config
+  (`/home/user/.config/systemd/user`) overrides it.
+- **OFF, default-OFF services** (`roon`, `usbaudio`, `sendspin`): `systemctl
+  --user disable --now`, which stops the unit cleanly (`mask --now` would mask it
+  before the stop and leak a module it loaded).
+
+Since device r103 (2026-09-19) `/home/user/.config/systemd` is bind-mounted from
+the per-unit persist store on the `cache` partition, so the choice also survives a
+**reflash** (`../docs/2026-09-19-the-flash-that-forgot-the-unit.md`).
 
 The control bridge runs as root and reaches the uid-10000 manager via
 `systemctl --machine=user@.host --user` (linger keeps that manager up — §10.1).
 Toggling a service that is mid-playback stops it (expected — turning it off means
 off); a Roon zone re-announces and reconnects when switched back on.
 
-## 12. OTA — the Q can be updated over the air via the app — v1.11.x (dev)
+## 12. OTA — the Q can be updated over the air via the app — v1.11.x
 
 The Nexus Q **can be updated over the air via the app**, no reflash, no adb, no ssh.
 There are **two tracks**, surfaced in the app's Settings as **two Update items**:
@@ -920,17 +931,16 @@ signs every one of our packages — so `apk` installs them straight from the rep
 **no new key and no reflash**. `nexusq-control` adds the repo to
 `/etc/apk/repositories` idempotently on first check.
 
-**Scope (updated 2026-08-02):** the four daemons **and** `device-google-steelhead` +
-its firmware subpackage are now published — the ~180 MB glibc-rt Roon base was **split
-into its own aport `nexusq-glibc-rt`** (flash-only), so the config apk dropped from
-~191 MB to 58 KB and fits the 100 MB limit. `publish-ota-repo.sh` refuses any apk
-≥ 99 MB. **Flash-only (never OTA'd):** `nexusq-glibc-rt` (~182 MB). *(The **kernel**
-was in that sentence too until 2026-08-18: kernel-OTA Phase 2 applies one from the
-trial slot via `nexusq-kernel-ota`, and `linux-google-steelhead` has been published
-since 2026-08-23 as that updater's **payload source** — never as something `apk`
-installs. `apk` still applies no kernel; see §12b.)* ⚠️ A pre-split device
-must be **reflashed once** to adopt the split (it can't OTA config r62 without the
-flash-only glibc-rt dep); afterward the config is incremental.
+**Scope:** what the OTA repo ships is listed in
+[`../pmos/ota-packages.list`](../pmos/ota-packages.list), from our daemons and the
+device config to the players and the GPU stack. **Flash-only (never OTA'd):**
+`nexusq-glibc-rt`, the ~180 MB glibc-rt Roon base, split out of the device package
+because it is over GitHub's 100 MB limit (`publish-ota-repo.sh` refuses any apk
+≥ 99 MB). `linux-google-steelhead` is published only as the **payload source** of
+`nexusq-kernel-ota`, which applies a kernel from the trial slot; `apk` never
+installs it (§12b). ⚠️ A pre-split device must be **reflashed once** to adopt the
+split (it can't OTA config r62 without the flash-only glibc-rt dep); afterward the
+config is incremental.
 
 ### 12a.1 Methods — App update (daemons)
 
@@ -1168,7 +1178,7 @@ Errors of the install methods: `busy` (a job runs), `bad_request` (`async` not a
 bool), `unavailable` (the job could not start; and in the blocking form, the job's
 `error`).
 
-## 13. MQTT telemetry provisioning — v1.12.x (dev)
+## 13. MQTT telemetry provisioning — v1.12.x
 
 The Q publishes health telemetry over the home MQTT broker (`nexusq-mqtt`
 daemon → `nexusq/health/state` + Home Assistant discovery). The broker

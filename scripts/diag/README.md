@@ -237,33 +237,23 @@ blind to nexusqd's writes — see the bug note below).
 > daemons (incl. `nexusq-control`), so a **brief `nexusqd`/bridge restart right after
 > an OTA is expected**, not a `nexusqd_restart` fault.
 >
-> ⚠️ **Known open (2026-08-08): a System OTA reports "system update failed" but the
-> packages installed.** `apk fix -s` shows a **persistent pending
-> `postmarketos-mkinitfs` trigger** (`1 error`, re-fails every apk run): `boot-deploy`
-> finds `No kernel found in /boot` (empty plain dir — the Q boots ramdisk-less from the
-> flashed boot partition). Verify with `apk info` (packages committed); don't read it as
-> a broken update. NOT fixed, Phase-2 territory. See
-> `docs/2026-08-08-system-ota-mkinitfs-trigger-failure.md`.
+> ⚠️ **A System OTA that reports "system update failed" with a pending
+> `postmarketos-mkinitfs` trigger** (`apk fix -s` shows `1 error`; `boot-deploy`
+> says `No kernel found in /boot`) means the rootfs `/boot` is empty. The image
+> keeps the kernel payload there and `scripts/verify-rootfs.sh` gates it, so this
+> is a regression. `docs/2026-08-08-system-ota-mkinitfs-trigger-failure.md`.
 
 **Crashes / kernel** — new error lines in `dmesg`
-(oops/WARN/stall/i2c-timeout/omap_voltage/brownout/thermal-shutdown) and
-`/sys/fs/pstore`.
+(oops/WARN/stall/i2c-timeout/omap_voltage/brownout/thermal-shutdown) and crash
+dumps in **`/var/lib/systemd/pstore/`**.
 
-> 🚨 **The pstore path is WRONG, and the tooling has not been fixed (2026-09-20).**
-> ~~`/sys/fs/pstore` (survives a *warm* reboot only)~~ — both halves are false.
-> ramoops captures crashes correctly and always did; `systemd-pstore.service`
-> copies every record to **`/var/lib/systemd/pstore/`** at boot and then
-> **unlinks it from pstorefs** (`Unlink=yes`, the default), so `/sys/fs/pstore`
-> is empty a second after boot **by design**. Consequently
-> `nq-healthd`'s `pstore_count()` (`#define PSTORE "/sys/fs/pstore"`), the
-> `pstore` telemetry field, the `pstore_new` crit event, `nq-diag-snapshot`'s
-> `PSTORE` section and `scripts/device-nexus-diag.sh` **all count an empty
-> directory and will report "no crash" forever** — including in the MQTT/Home
-> Assistant health panel. Until they are changed to read
-> `/var/lib/systemd/pstore/`, check by hand:
-> `ls -la /var/lib/systemd/pstore/` and
-> `grep -i "Kernel panic" /var/lib/systemd/pstore/dmesg-ramoops-*`.
-> Evidence and the full chain: `docs/2026-09-20-sleep-states-design.md` §4i.
+> 🚨 **An empty `/sys/fs/pstore` says nothing.** `systemd-pstore.service` copies
+> every ramoops record to `/var/lib/systemd/pstore/` at boot and unlinks it from
+> pstorefs, so `/sys/fs/pstore` is empty a second after boot by design.
+> `nq-healthd` (the `pstore` field and `pstore_new`), `nq-diag-snapshot`
+> (`PSTORE`) and `scripts/device-nexus-diag.sh` read the archive (since device
+> r105). By hand: `grep -i "Kernel panic" /var/lib/systemd/pstore/dmesg-ramoops-*`.
+> Evidence: `docs/2026-09-20-sleep-states-design.md` §4i.
 
 **WiFi (BCM4330)** — `iw dev wlan0 link` + gateway reachability. Ground truth as of
 **2026-08-02**: the long-uptime **5 GHz TX-dead wedge** (associated but 0 traffic,
@@ -309,7 +299,8 @@ chip-reset: there is nothing to connect to. A radio switched off or a missing de
 and mix into the default PulseAudio sink (TAS5713); Roon (`roon.service`) + **USB Audio**
 (`nexusq-uac2-in.service`, the Q as a UAC2 USB DAC — kernel r46
 `CONFIG_USB_CONFIGFS_F_UAC2`) are **default-OFF**, so an inactive one is **normal, not a
-`failed_unit`**.
+`failed_unit`**. The same holds for **Sendspin** (`sendspin.service`, Music
+Assistant's player), also default-OFF.
 ⚠️ **USB Audio runs THROUGH PulseAudio over a stable-clock snd-aloop hop** *(was
 EXCLUSIVE and PA-bypassing in the r65 rewrite of 2026-08-09; changed 2026-08-12,
 device r70)*. Healthy tells when it is ON **and the host is streaming**: the
@@ -371,11 +362,8 @@ The Q has **no optical/HDMI/line input** — every port is an OUTPUT.
 
 ## Finding kinds (from `nq-health-report`)
 
-`nexusqd_hang`, `led_frozen`, `led_static`, `nexusqd_no_progress`,
-`nexusqd_down`, `nexusqd_restart`, `librespot_restart`, `vdd_mismatch`,
-`thermal_high`, `thermal_throttle`, `thermal_crit`, `thermal_cooling_active`,
-`governor_not_scaling`, `governor_no_turbo`, `freq_residency`, `kernel_errors`,
-`pstore`, `snapshot_truncated`, `failed_unit`. Each carries severity
+The kinds are whatever the script emits: the `add(...)` calls in `analyze()` and
+the `ota_*` ones in `snapshot_update_job()`. Each carries severity
 (crit/warn/info) and, where meaningful, the `t_mono` uptime so the report can
 print the per-sample timeline around it. Since 2026-07-04 a stalled LED frame
 splits by distress: crit **`led_frozen`** only when `nq_resp=0`/`nq_progress=0`

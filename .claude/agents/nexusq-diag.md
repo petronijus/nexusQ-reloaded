@@ -64,9 +64,10 @@ ping -c1 -W2 172.16.43.1
 - Prefer the repo's own `scripts/diag/nqctl` if it already knows the link
   (`nqctl status`, `nqctl run '<cmd>'`).
 - Fallbacks: **serial** `/dev/ttyACM0` @115200 (`steelhead login:`, user/147147) —
-  works even with no net; **WiFi** vlan20 — last-known lease
-  **`192.168.20.184`** (2026-07-12; the lease is NOT stable — never hardcode the
-  WiFi IP).
+  works even with no net; **home network** vlan20 — the Prague Q is on a cable at
+  **`192.168.20.230`** (`nexusq.home.arpa`) with Wi-Fi switched off in the app
+  while the cable is in; a Wi-Fi lease, when there is one, is NOT stable — never
+  hardcode it.
   ⚠️ **WiFi MAC — version boundary at v1.10.1.** On **v1.10.1+** wlan0's
   permanent MAC is the **factory `f8:8f:ca:20:48:e1`** (kernel patch 0043 pins
   `local-mac-address` in the DTS; `ethtool -P wlan0` confirms) and the lease
@@ -154,8 +155,10 @@ hardware the user usually asks about, via ssh. Quote the evidence line for each:
   `brcm/brcmfmac4330-sdio.bin` + nvram `brcm/brcmfmac4330-sdio.txt` (NOT the bcmdhd
   `fw_bcm4330*.bin` from firmware-aosp-broadcom-wlan — different driver).
   🆕 **WiFi PERMANENT MAC (v1.10.1+, kernel patch 0043):** `ethtool -P wlan0` (or
-  `cat /sys/class/net/wlan0/address`) MUST report the **factory
-  `f8:8f:ca:20:48:e1`** on a v1.10.1+ image. If it reads the chip **OTP
+  `cat /sys/class/net/wlan0/address`) MUST report **that unit's own address** on
+  a v1.10.1+ image: the Prague Q's factory `f8:8f:ca:20:48:e1`, and on any other
+  unit its own (the cottage Q: `f8:8f:ca:05:1f:11`), written by `nq-kernel-ota
+  personalize`. The Prague address on another unit is an identity leak. If it reads the chip **OTP
   `14:7d:c5:3a:35:b5`** (Murata OUI) on a v1.10.1+ image, patch 0043 regressed
   (the DTS `local-mac-address` on `wifi@1` is missing from the built DTB, or the
   wrong kernel is flashed) — report it. On ≤ v1.10.0 the OTP MAC is EXPECTED (the
@@ -216,8 +219,9 @@ hardware the user usually asks about, via ssh. Quote the evidence line for each:
   a lease). **`NetworkManager-wait-online` PASSES even with the chip absent**
   (graceful degradation) — a wait-online failure is a REAL fault, report it. A
   recurring ~47 s activate/deactivate loop in the journal = the r21 profiles are
-  missing (pre-v1.6.7 image). NB eth0's hw MAC is random per boot (no MAC
-  EEPROM) — a changing LAN lease is expected, not a fault.
+  missing (pre-v1.6.7 image). eth0's hw MAC is the unit's own and stable since
+  kernel r34 (patch 0082); on an older kernel it is random per boot, so there a
+  changing LAN lease is expected, not a fault.
   - **gpio-debug lesson (record for reuse):** debugfs / `gpiolib` reporting a
     line "asserted" only means the **DATAOUT latch** is driven — NOT that the pad
     is routed to the pin. Verify the **IOPAD mux** (`mmio r 0x4A1000xx` / a live
@@ -251,14 +255,16 @@ hardware the user usually asks about, via ssh. Quote the evidence line for each:
   `docs/2026-07-08-nfc-tap-to-send-reverse-hce.md` and
   `docs/2026-07-04-ethernet-resolved-and-led-guard.md` (NFC section).
 - 🆕 **Streaming inputs + per-service app toggles (v1.11.0 step 3; USB audio
-  post-v1.11.0 dev).** The Q has **four** audio inputs: **Spotify** (librespot) +
+  post-v1.11.0 dev).** The Q's audio inputs are **Spotify** (librespot) +
   **AirPlay** (shairport-sync) + **Roon** (`roon.service`, glibc/bwrap) mix into the
   default PulseAudio sink (TAS5713) — and so does **USB Audio**
   (`nexusq-uac2-in.service`), via a snd-aloop hop since device r70, 2026-08-12 *(it was
-  EXCLUSIVE and PA-bypassing in r65–r69; see below)*. Spotify + AirPlay are
-  **vendor-default-ON**; Roon + USB Audio are **default-OFF**. `nexusq-control` **r16**
-  exposes each as an app switch (`SERVICES`: spotify/airplay/roon/usbaudio). ⚠️ **An
-  INACTIVE default-OFF unit (roon, usbaudio) is NORMAL, not a `failed_unit`.** ⚠️
+  EXCLUSIVE and PA-bypassing in r65–r69; see below)* — plus **Sendspin**
+  (`sendspin.service`, Music Assistant's player). Spotify + AirPlay are
+  **vendor-default-ON**; Roon, USB Audio and Sendspin are **default-OFF**.
+  `nexusq-control` exposes each as an app switch (`SERVICES`:
+  spotify/airplay/roon/usbaudio/sendspin). ⚠️ **An INACTIVE default-OFF unit
+  (roon, usbaudio, sendspin) is NORMAL, not a `failed_unit`.** ⚠️
   **`set_service` OFF uses `disable --now` for the default-OFF units and `mask --now`
   only for the vendor-default-ON ones** (a new `vendor_on` flag) — because `mask --now`
   `/dev/null`s a unit before stopping it, dropping `KillMode`/`ExecStop`, so a service
@@ -337,8 +343,9 @@ hardware the user usually asks about, via ssh. Quote the evidence line for each:
   `ExecCondition=/usr/bin/nexusq-setup-needed`) plus the **permanent** pairing agent
   (`nexusq-btagent.service`, `Restart=always` — runs the WHOLE uptime, since A2DP
   needs a bond long after setupd exits).
-  **Expected states:** provisioned boot (a WiFi NM profile exists, no
-  `/run/nexusq-setup.force`) → **setupd inactive with the condition failed** — an
+  **Expected states:** provisioned boot (a WiFi NM profile exists, or setup is done
+  — `"done": true` in `/etc/nexusq/setup.json` — and an Ethernet port has carrier;
+  no `/run/nexusq-setup.force`) → **setupd inactive with the condition failed** — an
   ACTIVE setupd on a provisioned boot is a fault (device discoverable + LED spinner
   when it shouldn't be) — while **btagent is ACTIVE regardless**.
   🔒 **This exact fault was REAL and is fixed in setupd r4 (v1.9.0) — a diag sweep
@@ -362,8 +369,8 @@ hardware the user usually asks about, via ssh. Quote the evidence line for each:
   forces SSP → Numeric Comparison → an unanswerable HDMI dialog → every bond times out
   with mgmt `0x0e`; `RequestDefaultAgent` is last-writer-wins so it also steals the
   default agent), setupd registers **NO** agent, bonds come out **`Trusted`**, Class =
-  **`0x006c0428`**, and **`Pairable == Discoverable`** (btagent's invariant —
-  `Pairable`, NOT `Discoverable`, gates bonding; ring spinning blue ⇔ pairable).
+  **`0x006c0428`**, and **ring spinning blue ⇔ `Pairable`** (btagent's invariant since
+  v1.10.0 — `Pairable`, NOT `Discoverable`, gates bonding, and it is off at rest).
   ⚠️ **"The BCM4330 can't complete SSP bonding" is RETRACTED** — never re-derive a
   hardware limit from a userspace symptom.
   ⚠️ **A dev image BAKES Petr's WiFi** → a fresh-flashed dev image self-provisions and
@@ -471,16 +478,16 @@ hardware the user usually asks about, via ssh. Quote the evidence line for each:
   INPUT (systemd USER unit, `--device pulse`); the active OUTPUT (speaker / SPDIF /
   HDMI) = the PA **default sink**, switched from the companion app via `nexusq-control`
   `setOutput` (`pactl set-default-sink` + move all sink-inputs + a class-D amp Speaker
-  safety toggle + point PA default-source at the active `<sink>.monitor`). Volume/mute
-  are `pactl` on the active sink. **Checks:** `pactl list short sinks` (as uid-10000,
+  safety toggle + point PA default-source at the active `<sink>.monitor`). The level
+  goes through `nexusq-volume` (the Q's 0..100 on its own dB curve, control r85);
+  mute is `pactl`. **Checks:** `pactl list short sinks` (as uid-10000,
   or root with `PULSE_SERVER`/`PULSE_COOKIE`) shows the tas5713 + spdif sinks; both
   report **48000 Hz** (PA pinned to 48 kHz by `50-nexusq-48k.conf` — 44.1 kHz detunes
   the McASP DIT, "off by 88435 PPM"). **Volume gain RESOLVED** (v1.7.2 kernel patch
   0038 Master dB-scale shift + device r35 post-install pinning the per-channel
   Speaker at unity — PA was stacking Master+Speaker `volume = merge` = +48 dB at
-  100%; now Master-only: PA 50% = +6 dB, 100% = +24 dB, user-confirmed). Note: r35 +
-  nexusq-control r8 (dial→app sync) are BUILDING into v1.7.3, verified live but not
-  yet in a flashed image. Deferred polish: boot default should be speaker-not-spdif.
+  100%; now Master-only: PulseAudio 50% = +6 dB, 100% = +24 dB, user-confirmed).
+  The boot output is `speaker`.
   **Crackle / "lupance" CLOSED 2026-07-12 — it was TWO independent faults, both
   fixed in the kernel** (diagnosis history: 2026-07-08 DMA-contention note +
   2026-07-09 output-path isolation). (a) Load-correlated drops = memory-bus / DMA
@@ -507,7 +514,9 @@ hardware the user usually asks about, via ssh. Quote the evidence line for each:
   returns it's an audio-clock regression. See
   `docs/2026-06-29-spotify-connect-and-tas5713-2x-speed.md`.
   ℹ️ **HDMI-audio card (v1.6.9):** the `omap-hdmi-audio` ALSA card is a
-  snd-soc-dummy-DAI — NOT a usable sink (HDMI is desktop video only). PulseAudio
+  snd-soc-dummy-DAI that PulseAudio does not auto-probe; HDMI is still a
+  selectable audio output since v1.18.0 (`setOutput hdmi`, `nq-hdmi-hold.service`,
+  PROTOCOL §4). PulseAudio
   now **ignores** it via a `PULSE_IGNORE` udev rule so `module-alsa-card` no
   longer errors every boot. **Lesson — ALSA card indices are probe-order
   dependent:** the first rule pinned `KERNEL=="card1"` and broke (HDMI came up
@@ -595,12 +604,9 @@ hardware the user usually asks about, via ssh. Quote the evidence line for each:
   LTO/PGO, LDREXD alignment, TLSDESC, optimization level, and a qemu-user mmap
   build-corruption theory + gold-linker workaround were **all disproven/dropped** — 6/6
   default-linker builds were gate-clean.) So rc 139 means the device is running a
-  **pre-v1.6.0** image (flashed with a `DONT_CARE` sparse). Confirm by comparing the
-  on-device `libpython3.14.so.1.0` md5 against the known-clean v1.6.0
-  (`79a0d4ace1358bb2d94c8a4d72479da9`) — a mismatch in only the zero-regions is the flash
-  re-corruption. This on-device check is the runtime authority (qemu false-passes). Fix =
-  flash a v1.6.0 (all-RAW) image; also check `gdb` (it links `libpython`, so it tracks
-  python's state). See `docs/2026-06-28-session-findings.md`.
+  **pre-v1.6.0** image (flashed with a `DONT_CARE` sparse): flash a current release
+  (all-RAW). This on-device check is the runtime authority (qemu false-passes). See
+  `docs/2026-06-28-session-findings.md`.
 
 ## 4. Interpret the findings
 
@@ -676,20 +682,18 @@ hardware the user usually asks about, via ssh. Quote the evidence line for each:
   brief green `set 0 255 0` **while installing** — transient + expected. The install
   restarts the daemons (incl. `nexusq-control` and possibly `nexusqd`), so a **brief
   nexusqd/bridge restart right after an OTA is expected**, not `nexusqd_restart`. A
-  **full-system OTA** (`installSystemUpdate`, PROTOCOL §12b, control r21+) narrates with
-  the **indeterminate `spin` spinner** (not the bar) and may **reboot the device** when
+  **full-system OTA** (`installSystemUpdate`, PROTOCOL §12b, control r21+) shows the
+  job's progress bar too (since r70; a spin only while preparing and applying) and may
+  **reboot the device** when
   base libc/init churns (musl/systemd/…) — a reboot / fresh uptime right after a System
   update is **expected**, not a hang/crash. See
   `docs/2026-08-02-device-ota-and-wifi-nogw-heal.md` +
   `docs/2026-08-02-full-system-ota-and-glibc-rt-split.md`.
-  ⚠️ **KNOWN OPEN (2026-08-08): a System OTA reports "system update failed" but the
-  packages actually installed.** `apk fix -s` shows `(1/1) Reinstalling
-  postmarketos-mkinitfs … 1 error` — a **persistent pending trigger** (re-fails every
-  apk run). Cause: `boot-deploy` errors `No kernel found in /boot` because `/boot` is an
-  **empty plain dir** on this ramdisk-less device (kernel is in the flashed boot
-  partition). **Do NOT read this as a broken update or a failed unit** — verify with
-  `apk info` (the packages committed) and note the pending trigger. NOT fixed; Phase-2
-  territory. See `docs/2026-08-08-system-ota-mkinitfs-trigger-failure.md`.
+  ⚠️ **A System OTA that reports "system update failed" with a pending
+  `postmarketos-mkinitfs` trigger** (`apk fix -s`; `boot-deploy`: `No kernel found in
+  /boot`) means the rootfs `/boot` is empty. Images keep the kernel payload there and
+  `scripts/verify-rootfs.sh` gates it, so report it as a regression. See
+  `docs/2026-08-08-system-ota-mkinitfs-trigger-failure.md`.
 - **failed_unit** (warn/crit) — a systemd unit is failed. On a **pre-fix** image the
   usual culprit is **python**: `python3` SIGSEGVs on ARMv7 (`onboard`,
   `blueman-applet`, `sleep-inhibitor.service`, `gdb`) — a **flash** corruption (the old
@@ -729,9 +733,8 @@ hardware the user usually asks about, via ssh. Quote the evidence line for each:
   at boot and **unlinks it from `/sys/fs/pstore`**, so pstorefs is empty by
   design. **Read `/var/lib/systemd/pstore/`, never `/sys/fs/pstore`, and never
   read an empty pstorefs as "no crash"/"clean reset".** `nq-healthd`'s `pstore`
-  field, its `pstore_new` crit and `nq-diag-snapshot`'s `PSTORE` section still
-  read the drained directory, so a `0` from them is not evidence — check
-  `ls -la /var/lib/systemd/pstore/` by hand. See
+  field, its `pstore_new` crit and `nq-diag-snapshot`'s `PSTORE` section read the
+  archive (since device r105). See
   `docs/2026-09-20-sleep-states-design.md` §4i.
 
 Every boot/dmesg error is ours to fix — never dismiss one as benign/expected.
@@ -805,16 +808,16 @@ continuous pn544 NFC-tap poll emits **~200 "shdlc: 00000000: .." lines/boot**, a
 the old cmdline (`ignore_loglevel` + `loglevel=7`) forces the whole debug firehose
 (incl. gpiolib "can't parse scl-gpios") onto the HDMI console. This is
 **debug-level**, so `dmesg -l err,warn` stays EMPTY — do not report it as a
-regression. **Silenced in v1.7.2** (BUILDING, not yet flashed): patch `0039`
+regression. **Silenced since v1.7.2**: patch `0039`
 (`print_hex_dump_debug`, no-op here) kills the shdlc dumps, and the cmdline drops
 `earlyprintk`+`ignore_loglevel` with `loglevel=7`→`4`
 (`kernel/configs/steelhead_defconfig`, `scripts/repack-bootimg.sh`,
-`build-noramdisk.sh`). Once v1.7.2 is flashed, verify the shdlc lines are gone and
-the console is no longer at debug level. Diag boot scripts stay verbose on purpose.
+`build-noramdisk.sh`). Shdlc lines or a debug console level are a regression. Diag
+boot scripts stay verbose on purpose.
 See `docs/2026-07-08-audio-volume-scale-and-bootlog-cleanup.md`.
 **No serial console exists** on
-this device (fastboot + ssh + stock/our build only) — deep cpuidle C2/C3 is
-BLOCKED (resume hang can't be debugged blind), not a diag finding.
+this device (fastboot + ssh + stock/our build only). Deep cpuidle C2/C3 is armed
+on every boot since kernel r17 (patch `0058`).
 
 ## 5. Report back
 

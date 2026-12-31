@@ -155,8 +155,8 @@ order in `PLAN.md`: the Prague Q first, never the cottage Q first.
       (`/var/lib/nexusq/persist/nm-connections/`, via the trash) — once the
       Prague PSK is rotated (Todoist AI-handover, p1) this copy is stale anyway.
 - [ ] Home Assistant: the Šumperák section of the "Nexus Q" dashboard has no
-      theme / visualisation selects; its mqtt was r10 then. The unit runs v2.1.2
-      now, so the entities exist: add them like Prague's.
+      theme / visualisation selects. The unit has the entities (v2.5.0): add them
+      like Prague's.
 
 ## Needs a phone at a Q (never run, not testable from a desk)
 
@@ -253,8 +253,6 @@ From the 6.18 bump (`docs/2026-08-31-kernel-6.18-lts-and-the-rollback-that-disar
   It is an API-drift gate only (arm-gnu 13.3, glibc headers); the shipped
   kernel is Alpine gcc 15.2 for musl and must still build and boot.
 - Trim `sha512sums` together with `source=` (abuild aborts on a count mismatch).
-- `CONFIG_CGROUP_PIDS` is missing from `steelhead_defconfig` (the systemd
-  `pids.max` noise); fold it into the bump.
 - One build at a time on the shared volume, across all sessions: `docker ps` first.
 
 ## Measuring the USB audio delay

@@ -61,9 +61,11 @@ Config via env:
 
 Runs only in setup mode: `nexusq-setupd.service`'s `ExecCondition
 /usr/bin/nexusq-setup-needed` exits 0 (run) when `/run/nexusq-setup.force`
-exists **or** no `802-11-wireless` NetworkManager profile exists yet, so it
+exists, or when no `802-11-wireless` NetworkManager profile exists yet, so it
 fires both on a fresh unprovisioned boot and on demand via the LAN bridge's
-`startSetupMode` method. It exits cleanly (discoverable off, LED back to
+`startSetupMode` method. One exception to the second case: a Q that finished
+setup (`"done": true` in `/etc/nexusq/setup.json`) and has an Ethernet port
+with carrier stays out of setup mode. It exits cleanly (discoverable off, LED back to
 `auto` unless a theme was chosen, force flag unlinked) after `finishSetup` or
 600 s of inactivity; a crash leaves the force flag set so
 `Restart=on-failure` re-enters setup mode instead of stranding the user

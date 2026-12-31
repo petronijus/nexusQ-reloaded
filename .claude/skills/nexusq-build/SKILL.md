@@ -35,7 +35,8 @@ since 2026-07-13 the repo enforces LF itself via `.gitattributes`, commit
 
 ⚠️ **Firmware-overlay gotcha (2026-07-12):** on any new/other build machine the
 gitignored `./firmware/` overlay must be populated
-(`cp private/firmware/bcm4330.hcd private/firmware/bcmdhd.cal firmware/`) or the
+(`./scripts/setup-firmware.sh`, which stages all three blobs: `bcm4330.hcd`,
+`bcmdhd.cal`, `fw_bcmdhd.bin`; a partial overlay stops the build) or the
 build silently packs the **empty `firmware-google-steelhead` fallback** → the
 image boots with **no wlan0 / no BT** (bit the first v1.8.1 flash). Gate: build
 log says `Staged BCM4330 firmware` + rootfs `/lib/firmware/brcm/` is complete.
@@ -58,7 +59,7 @@ flash only on explicit go-ahead, and follow the
 [[always-preserve-working-image]] rule — snapshot any image that boots.
 
 **python3: the local override is RETIRED (2026-08-17) — the rootfs ships Alpine's stock
-`python3 3.14.7-r0`, and that is correct.** There is no `pmos/python3`, no Phase 7d and
+`python3` (3.15 since v2.5.0), and that is correct.** There is no `pmos/python3`, no Phase 7d and
 no `PYTHON3_VALIDATE_RUNS`; do not report their absence as a defect. Why it existed: the
 on-device `Py_Initialize` SIGSEGV, which was a **FLASH bug, not a build/compiler/CPython
 bug** (✅ root-caused 2026-06-28, hardware-verified) — the old `DONT_CARE`-chunked

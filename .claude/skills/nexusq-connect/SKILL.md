@@ -38,19 +38,18 @@ boot on `#33`+ (v1.6.8, task #17 CLOSED 2026-07-06 — the old "enumeration
 intermittency" was an unmuxed `gpio_1` NENABLE pad, fixed by a DTS pad mux); on
 a **pre-`#33`** image `eth0` may be absent on a cold boot (that unmuxed pad, not
 a profile fault) — `ls /sys/class/net` for `eth0` first, get onto `#33`; device
-eth0's hw MAC is random per boot — no MAC EEPROM),
+eth0's hw MAC is stable since kernel r34, random per boot on an older kernel),
 **USB gadget** (RNDIS `172.16.43.1` since device r120 — never `172.16.42.1`, which is
 the Lumia 1020; the host iface is the one with MAC `02:1a:11:00:00:02`, given
 `172.16.43.2` by the NM profile `nexusq-usb` or by hand; plus the `/dev/ttyACM*`
-serial console as a fallback), and **WiFi** (last-known lease
-**`192.168.20.246`** as of 2026-08-10 — the factory-MAC pin does NOT freeze the
-lease; it has moved `.195`→`.184`→`.164`→`.246` (`.246` = a fresh lease after the
-2026-08-10 internet outage); try the last-known IP but **never
-hardcode it** — else look the lease up in OPNsense
+serial console as a fallback), and **the home network** (the Prague Q is on a cable
+at `192.168.20.230` = `nexusq.home.arpa`, with Wi-Fi switched off in the app while
+the cable is in; a Wi-Fi lease, when there is one, moves — **never hardcode it**,
+look it up in OPNsense
 via the `opnsense-api` helper (⚠️ broken from this PC as of 2026-08-10 — no
 `opnsense.home.arpa` DNS + 404 on gw `:8443`; re-verify before relying on it),
 matching hostname `steelhead` or the MAC per the
-flashed image: the **factory `f8:8f:ca:20:48:e1` on v1.10.1+** (`#45`/kernel r44
+flashed image: the unit's **factory MAC (Prague: `f8:8f:ca:20:48:e1`) on v1.10.1+** (`#45`/kernel r44
 — DTS-pinned `local-mac-address`, patch 0043, `ethtool -P wlan0` PERMANENT, and
 the lease hostname is populated again), the chip's **OTP `14:7d:c5:3a:35:b5` on
 `#29`–`#44`** (v1.6.6–v1.10.0 — the NM pin only reached the baked profile, so
