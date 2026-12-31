@@ -23,7 +23,7 @@ hook runs the fast lane on every push.
 | Flutter | 3.47.5 | `dart format` output and the analyzer are tied to the SDK |
 | ktlint | 1.8.0 | its fixes change between releases |
 | ruff | 0.16.9 (`tools/dev/format.sh`, fetched by uvx) | formatter output changes between releases |
-| Python | 3.14 via uv | the device runs Alpine's 3.14; the host tests run the same minor |
+| Python | 3.15 via uv | the device runs Alpine's 3.15 (since v2.5.0); the host tests run the same minor |
 | python3 | ≥ 3.9 | the Claude Code hooks and the docs check (standard library only) |
 | shellcheck | ≥ 0.10 | `source-path=SCRIPTDIR` and reasons after directives |
 | e2fsprogs | any | the OTA-parity and A/B suites build ext4 images (`mkfs.ext4 -d`, `debugfs`) |
@@ -65,7 +65,7 @@ just setup
 | `just fmt-check` | ruff format + lint, `dart format`, ktlint, shellcheck, `just --fmt` | |
 | `just lint` | `flutter analyze --fatal-infos` | |
 | `just lint-docs` | `tools/dev/docs-check.py`: every `just` recipe, relative link, heading anchor, repo path in inline code and `@import` the docs name exists; AGENTS.md and CLAUDE.md within 200 lines. `HANDOFF.md` and the dated notes are history and excluded | pre-commit hook, `just check` |
-| `just test-py` | every `*/tests/test_*.py` suite with `python -m unittest` on Python 3.14 | |
+| `just test-py` | every `*/tests/test_*.py` suite with `python -m unittest` on Python 3.15 | |
 | `just test-c` | `make test` in nexusqd, nq-healthd, nexusq-alsa-vol (`tools/dev/test-c.sh`: host cc on Linux, Alpine elsewhere) | |
 | `just test-dart` | `flutter test` in `companion/app` | |
 | `just test-sh` | the shell suites without `# needs: docker` | |
@@ -90,6 +90,11 @@ What the tests cover:
 - **Dart** — the app's state and widgets, the protocol client, Spotify.
 - **Repo tripwires** (`tests/test_aports.py`) — every kernel patch is applied,
   every aport file is in `source=`, the shipped nq-healthd is the tested one.
+- **What the docs count** (`tests/test_docs_facts.py`) — the README's newest
+  release, its milestones, the patch count, the packages in the layout, the Home
+  Assistant entities and the Python version are asked from the repo, so a doc
+  that fell behind fails here. `scripts/package-release.sh` also refuses to cut a
+  release that the README does not mark as the latest.
 
 None of this runs on the device. A change that reaches it needs a build, a
 flash or `apk upgrade`, and the full diagnostic sweep (the nexusq-diag agent).

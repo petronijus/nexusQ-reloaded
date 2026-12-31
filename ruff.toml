@@ -3,7 +3,7 @@
 # Claude Code edit hook); the version is pinned there, not here.
 
 # The oldest interpreter any of this meets, not the device's: the daemons run
-# on Alpine's 3.14, but the flash and diag helpers also run on hosts, where
+# on Alpine's 3.15, but the flash and diag helpers also run on hosts, where
 # macOS's /usr/bin/python3 is 3.9. The target is what the formatter may emit —
 # at "py314" it rewrote 59 `except (A, B):` into PEP 758's `except A, B:`,
 # a SyntaxError on anything older than 3.14.

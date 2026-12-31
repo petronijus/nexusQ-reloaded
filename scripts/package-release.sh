@@ -145,6 +145,20 @@ guide_needs "sha256sums-$VER.txt"                    || guide_fail=1
 [ "$guide_fail" -eq 0 ] || exit 1
 echo "  INSTALL.md body names $VER and all three artifacts"
 
+# ...and the README is the page people see first. It went ten releases stale
+# (v2.0.2 to v2.5.0, 2026-10-10 to 2026-12-29) because this script never read it.
+# The mark is only the part a script can check; whether the "What works" rows are
+# right is the nexusq-docs agent's part.
+echo "==> Release gate: the README's newest milestone is this release"
+README_VER="$(sed -n 's/^\([0-9][0-9.]*\) .*← latest release$/v\1/p' README.md)"
+if [ "$README_VER" != "$VER" ]; then
+    echo "ERROR: README.md marks '${README_VER:-nothing}' as the latest release, but you are cutting $VER." >&2
+    echo "       Go through its \"What works\" table and layout, add the milestone line, and" >&2
+    echo "       move the '← latest release' mark to it." >&2
+    exit 1
+fi
+echo "  README.md marks $README_VER as the latest release"
+
 echo "==> Boot image"
 cp "$BOOT" "$OUT/nexusq-boot-$VER.img"
 

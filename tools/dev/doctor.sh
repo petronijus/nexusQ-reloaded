@@ -11,8 +11,8 @@ set -uo pipefail
 # on different versions would reformat each other's commits.
 FLUTTER=3.47.5 # dart format (tall style) and the app's analyzer
 KTLINT=1.8.0
-# The device runs Alpine's python3 3.14; the host tests run the same minor.
-PYTHON=3.14
+# The device runs Alpine's python3 3.15; the host tests run the same minor.
+PYTHON=3.15
 # ruff is pinned in tools/dev/format.sh and fetched by uvx on first use.
 
 fail=0
