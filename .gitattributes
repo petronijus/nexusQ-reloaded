@@ -32,3 +32,6 @@
 *.cpio -text
 *.ttf -text
 *.otf -text
+
+# One line per reviewed state: two branches' lines are both true.
+.claude/docs-reviewed merge=union

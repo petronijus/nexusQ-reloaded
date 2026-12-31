@@ -37,7 +37,7 @@ Project configuration lives in `.claude/` (committed). What it does for you:
 | `test-runner` | haiku / low | after code changes and before calling work done; read-only verdict |
 | `test-writer` | sonnet / high | when test-runner reports red, and to write tests; pass `model: "opus"` for a cross-layer, racy or flaky failure |
 | `fleet-safety-reviewer` | session / high | before committing anything under `pmos/`, `userspace/`, `kernel/`, `scripts/` or `docker-build.sh` |
-| `nexusq-docs` | sonnet / medium | after a success or a notable failure, and after a change to commands, pins or behaviour |
+| `nexusq-docs` | sonnet / medium | to record a finding as a dated note; for a finished change never by hand: `just docs-review` runs it and records the review |
 | `nexusq-build` | session | to build the image or the rootfs (it knows the build's failure modes) |
 | `nexusq-connect` | session | to find a working link to a booted Q |
 | `nexusq-diag` | session | after every flash or upgrade, and to diagnose a unit |
@@ -47,6 +47,15 @@ Project configuration lives in `.claude/` (committed). What it does for you:
 Each agent runs on the cheapest model that matches the session's result;
 the reviewer keeps the session model. Escalate one call with the Agent
 tool's `model` parameter rather than editing the frontmatter.
+
+## Docs
+
+When a change is finished and about to be committed for a push, run
+`just docs-review` in the background (minutes; it edits Markdown files only).
+Read what it changed, settle its `TO DO` lines yourself (it cannot write under
+`.claude/`), and commit all of it with `.claude/docs-reviewed`. The pre-push
+hook refuses the push otherwise, from any session or directory; it lets through
+only an autosync and a machine without `claude`.
 
 ## Committing
 

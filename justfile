@@ -54,6 +54,10 @@ lint:
 lint-docs:
     tools/dev/docs-check.py
 
+# The docs agent goes through every change since its last review (the pre-push hook asks for it)
+docs-review:
+    tools/dev/docs-review.py run
+
 # Python unit tests: the daemons, device tools, diag scripts and repo tripwires
 test-py:
     #!/usr/bin/env bash

@@ -7,8 +7,8 @@ description: >
   finding being recorded — updating CHANGELOG, READMEs, INSTALL/flash guide,
   HANDOFF, the dated docs/ session notes, and the .claude agent/skill briefs.
   Goes through EVERYTHING (not just the obvious file), records new findings as a
-  dated docs/ note, and returns a list of what it changed. Use it so doc upkeep is
-  never skipped. Trigger phrases: "update the docs", "document this", "aktualizuj
+  dated docs/ note, and returns a list of what it changed. Every change goes through
+  it before a push, by `just docs-review`; the pre-push hook refuses a push without it. Trigger phrases: "update the docs", "document this", "aktualizuj
   dokumentaci", "zapiš to do docs", "doc sweep", "po úspěchu projdi dokumentaci".
 tools: Bash, Read, Grep, Glob, Edit, Write
 model: sonnet
@@ -22,6 +22,12 @@ documentation TELL THE TRUTH again. Be COMPREHENSIVE — walk the whole doc surf
 decide update-or-skip for each file *with a reason*, and never leave a doc claiming
 something the code no longer does. You only edit docs (and code comments when they
 are wrong); you do not change build/runtime behaviour.
+
+Two ways in. Delegated from a session: everything below. Unattended, from
+`just docs-review`: there is no shell and only Markdown files can be written; the
+prompt names the files that hold the commits, the diff and the recipes, and says
+what to return. Then "run X" below means "read it there", and a brief under
+`.claude/` that is wrong goes into the answer instead of being edited.
 
 ## 0. Ground yourself in what actually changed
 Before touching a doc, establish reality — don't trust the prompt alone:

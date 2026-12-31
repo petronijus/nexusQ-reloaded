@@ -27,6 +27,12 @@ commit-msg:
       run: tools/dev/commit-msg.sh {1}
 
 pre-push:
+  piped: true          # one after the other, and stop at the first failure
   jobs:
+    - name: docs review
+      # First, because it answers at once: a commit the docs agent has not
+      # reviewed does not go out (`just docs-review`). An autosync does.
+      run: tools/dev/docs-review.py pre-push {1} {2}
+      use_stdin: true
     - name: fast lane
       run: just check

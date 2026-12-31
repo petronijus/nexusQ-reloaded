@@ -72,7 +72,8 @@ just setup
 | `just test-sh-docker` | the shell suites that run the code in an Alpine container playing the device | `just ci` |
 | `just test-alsa-integration` | the ALSA volume plugin against a real PulseAudio in Alpine | `just ci` |
 | `just build-apk` / `build-ios` | debug builds of the companion app | `just ci` |
-| `just ci` | all of the above | before a commit that is meant to be pushed |
+| `just docs-review` | the nexusq-docs agent (`claude -p`, Markdown files only) on everything changed since its last review, then the docs check; the reviewed state goes to `.claude/docs-reviewed` | before a commit that is meant to be pushed; the pre-push hook refuses without it |
+| `just ci` | all of the checks above, not the review | before a commit that is meant to be pushed |
 
 What the tests cover:
 
@@ -105,12 +106,14 @@ flash or `apk upgrade`, and the full diagnostic sweep (the nexusq-diag agent).
 |---|---|
 | pre-commit | formats staged files and re-stages them; gitleaks scans the staged diff; the docs check |
 | commit-msg | Conventional Commits, subject ≤ 72 characters; also accepts `autosync(<branch>): …` |
-| pre-push | `just check` |
+| pre-push | the docs review covers the pushed commit (`tools/dev/docs-review.py`), then `just check` |
 
 ai-config's project-sync commits and pushes this repo at the end of a
 session; the hooks run for it too, and a failing hook stops that autosync
-rather than pushing a broken tree. Personal overrides go into
-`lefthook-local.yml` (gitignored).
+rather than pushing a broken tree. The docs review alone lets an autosync
+through: the next push covers it, and until then ai-config's SessionStart check
+tells every session opened in this repo. It also lets a push through, with a note, from a machine without
+`claude`. Personal overrides go into `lefthook-local.yml` (gitignored).
 
 The one-off conversion to ruff, `dart format` and ktlint (2026-09-29) is in
 `.git-blame-ignore-revs`; `git config blame.ignoreRevsFile
@@ -148,4 +151,5 @@ The one-off conversion to ruff, `dart format` and ktlint (2026-09-29) is in
 | `mkfs.ext4: command not found` on macOS | `brew install e2fsprogs` (keg-only; `test-shell.sh` finds it). |
 | The docker lane says Docker is not running | Start Docker Desktop (macOS) or `systemctl start docker`. |
 | A `# needs: docker` suite runs in the host lane | The marker must be in the suite's first five lines. |
+| The push is refused: "has not reviewed" | `just docs-review`, commit its changes and `.claude/docs-reviewed`, push again. Only when Claude cannot run: `tools/dev/docs-review.py by-hand "<reason>"` |
 | `docs-check` names a path or recipe that is right in context (another repo's file, a future file in a plan) | write the reference so it cannot be misread, or put `<!-- docs-check: ignore -->` on that line (above a code fence: the whole block); docs that record history go to `EXCLUDE` in `tools/dev/docs-check.py` |
