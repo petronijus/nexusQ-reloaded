@@ -63,7 +63,7 @@ notes in [`docs/`](docs/).
 | 📱 **Companion app** + LAN control bridge | ✅ | Flutter remote **and** the screenless orb's BT settings panel; Android + iOS (first-time setup and self-update stay Android-only); MQTT health panel; own version track |
 | 🔄 **OTA updates via the app** | ✅ | signed apk repo on GitHub Pages: daemons, system, **kernel** (CLI only, `nq-kernel-ota` — not in the app yet; health-gated trial slot, keeps the unit's identity since r5 · 2026-09-05) and A/B rootfs — no cable · v1.12.0+ |
 | 📊 **MQTT health telemetry** | ✅ | `nexusq-mqtt` publishes retained health + HA discovery (28 health entities, incl. WiFi repairs, deep idle and diagnostics mode), drives the LED ring and the volume and installs system updates from HA; the app is the only credential provisioner (PROTOCOL §13) |
-| 🖥 **HDMI desktop** (LXQt · Wayland) | ✅ | on demand from the app — the `user` linger keeps music playing when it stops · v1.10.0; **software-rendered** (`WLR_RENDERER=pixman`), see the GPU row |
+| 🖥 **HDMI desktop** (LXQt · Wayland) | ✅ | on demand from the app — the `user` linger keeps music playing when it stops · v1.10.0; composited on the GPU since v2.1.0, with Pixman as the fallback, see the GPU row |
 | 📶 **WiFi** (BCM4330, 5 GHz) | ✅ | runs **stock's own firmware** (5.90.125.0) since firmware r3 — the linux-firmware blob stopped receiving unicast every few minutes; 5.8 h with zero drops after the switch; ~13–16 Mbit/s bulk. Factory MAC pinned in DT, `roamoff=1`; the watchdog still repairs a dead link, and every repair shows up in Home Assistant. [story](docs/2026-09-23-wifi-unicast-wedge-firmware.md) |
 | 🔵 **Bluetooth** + **A2DP audio** | ✅ | reliable since v1.8.0 (BT UART `max-speed`, patch 0040); Just-Works pairing via the permanent `nexusq-btagent` |
 | 🖱 **BT pairing from the app** — both directions | ✅ | phone in (A2DP) *and* mouse/keyboard out; `bonded` (not `paired`) is the survives-a-reboot truth · v1.10.0 |
@@ -74,7 +74,7 @@ notes in [`docs/`](docs/).
 | 🌡 **TMP101 temperature sensor** | ✅ | |
 | ⏰ **RTC** (TWL6030) | ✅ | runs since kernel 6.18.48-r2 (v1.17.0) — MSECURE was never driven high, so every RTC write was dropped. Time now survives a reboot (measured); no backup cell, so a mains unplug still resets it until NTP |
 | 📡 **NFC tap-to-send** (PN544) | ✅ | reverse-HCE — the phone hosts the card, the Q is the ISO-DEP reader (patch 0037) · v1.7.0 |
-| 🎮 **GPU / 3D acceleration** (PowerVR SGX540) | ❌ | no mainline GLES driver exists for Imagination Series5 — Mesa's open `powervr` covers Rogue (Series6+) only. Everything renders on the CPU; KMS/display via `omapdrm` is unaffected. A port is feasible (GPL `pvrsrvkm` module + version-matched TI DDK blobs, as on the Motorola Droid 4) but unbuilt — [research note](docs/2026-06-19-gpu-sgx540-acceleration-research.md) |
+| 🎮 **GPU / 3D acceleration** (PowerVR SGX540) | ✅ | the HDMI desktop's compositor (labwc) renders on the GPU since v2.1.0: the GPL `pvrsrvkm` 1.17 kernel module, TI's closed DDK userspace blobs and mesa-sgx (GLES2). The clock scales 153.6 / 307.2 / 384 MHz like stock; glmark2 scores 91, against 5 on llvmpipe ([measurements](docs/gpu-sgx540/performance-2026-10-13.md)). No TI binary ships in the image: each unit fetches the blobs itself, and the desktop runs on Pixman until they are there. Programs inside the desktop still render on the CPU. There is still no open GLES driver for Series5; Mesa's `powervr` covers Rogue (Series6+) only. [how it works](docs/gpu-sgx540/route-a-musl-2026-10-12.md) |
 | 🔈 **HDMI audio** | ✅ | selectable output since v1.18.0 — the video output is held up (HDMI carries audio only inside a video stream), offered only when the EDID says the sink takes audio; a sleeping sink must be switched on by hand |
 | 🌐 **Ethernet** (LAN9500A) | ✅ | cold-boot reliable since v1.6.8 (pinmux); the default deploy path (~80 Mbit/s); no MAC EEPROM → random MAC per boot |
 | 💿 **TOSLINK / SPDIF** | ✅ | mainline McASP DIT, selectable output; PA pinned to 48 kHz so the DIT locks · v1.6.15 |
@@ -159,7 +159,7 @@ Then open Spotify on the same WiFi and cast to **"Nexus Q"** 🎶. Full walkthro
 | Component | Chip | Driver | Bus |
 |---|---|---|---|
 | SoC | TI **OMAP4460** (Cortex-A9 ×2) | `omap4` | — |
-| GPU | Imagination **PowerVR SGX540** (Series5) | none — no mainline GLES driver | L3 / GFX power domain |
+| GPU | Imagination **PowerVR SGX540** (Series5) | `pvrsrvkm` (GPL, out of tree) + TI's closed DDK blobs | L3 / GFX power domain |
 | Audio amp | TI **TAS5713** 25 W Class-D | `snd-soc-tas571x` | McBSP2 / I²C4 |
 | Audio codec | — (TWL6040 pad unpopulated/unused; stock never drove it) | none — removed from DTS/defconfig | — |
 | WiFi | Broadcom **BCM4330** | `brcmfmac` | SDIO / MMC5 |
