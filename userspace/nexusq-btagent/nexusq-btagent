@@ -96,6 +96,9 @@ DEVICE_IFACE = "org.bluez.Device1"
 PROPS_IFACE = "org.freedesktop.DBus.Properties"
 OBJMGR_IFACE = "org.freedesktop.DBus.ObjectManager"
 TRANSPORT_IFACE = "org.bluez.MediaTransport1"
+# On the device object. Its methods are deprecated; its `Connected` is the only
+# place BlueZ says whether AVRCP, which carries the volume, is up.
+CONTROL_IFACE = "org.bluez.MediaControl1"
 # MediaTransport1.UUID names OUR end of the stream: Audio Sink = a peer plays
 # into the Q, Audio Source = the Q plays into the peer. Device1's UUIDs and
 # profile calls name the PEER's end, so there the two swap.
@@ -186,29 +189,50 @@ class PeerVolume:
     same way, so a write of our own is remembered until its signal comes back:
     taken for the sender's, it would go to the bridge as a key press.
 
-    `notify(event, level)`: "connected" (level may be None: the sender has not
-    named one yet), "changed", "disconnected"."""
+    AVRCP is a channel of its own and can open seconds after the stream (the
+    cottage projector, 2026-12-29: 3 s). Until then the level BlueZ shows is its
+    guess, 127 or the last one it knew, and the sender hears nothing. So a sender
+    is "connected" once that channel is open, and again if it opens anew: what
+    follows from there is the sender's own word.
+
+    `notify(event, level)`: "connected" (level may be None: BlueZ has none yet),
+    "changed", "disconnected"."""
 
     # An own write whose signal has not come back by now never will.
     ECHO_S = 2.0
 
     def __init__(self, notify, clock=time.monotonic):
         self.notify, self.clock = notify, clock
-        self.path = None
+        self.path = self.dev = None
         self.level = None
+        self.up = False  # the volume channel is open, and the bridge knows
         self._own = []  # (level, when) of our writes, oldest first
 
-    def added(self, path, uuid, level):
+    def added(self, path, uuid, level, dev=None, up=None):
+        """A stream. `up`: its device's volume channel is open; None if BlueZ
+        does not say, and then the stream has to do for it."""
         if str(uuid).lower() != A2DP_SINK_UUID:
             return
-        self.path, self.level, self._own = str(path), level, []
-        self.notify("connected", level)
+        self.path, self.dev, self.level, self._own = str(path), str(dev), level, []
+        self.channel(dev, up is not False)
+
+    def channel(self, dev, up):
+        """The volume channel of `dev` opened or closed."""
+        if self.path is None or str(dev) != self.dev:
+            return
+        if up:
+            self.up = True
+            self.notify("connected", self.level)
+        elif self.up:
+            self.up = False
+            self.notify("disconnected", None)
 
     def removed(self, path):
         if self.path is None or str(path) != self.path:
             return
-        self.path, self.level, self._own = None, None, []
-        self.notify("disconnected", None)
+        self.channel(self.dev, False)
+        self.path = self.dev = self.level = None
+        self._own = []
 
     def changed(self, path, level):
         if self.path is None or str(path) != self.path:
@@ -222,15 +246,26 @@ class PeerVolume:
         if level == self.level:
             return
         self.level = level
-        self.notify("changed", level)
+        if self.up:
+            self.notify("changed", level)
 
-    def write(self, level, put):
+    def write(self, level, put, get):
         """Write `level` through `put(path, level)`; False if there is nothing
-        to write: no stream, or the sender is there already (BlueZ sends no
-        signal for a value it has, so an echo must not be waited for)."""
-        if self.path is None or level == self.level:
+        to write: no open channel, or the sender is there already (BlueZ sends no
+        signal for a value it has, so an echo must not be waited for).
+
+        BlueZ refuses a write while the sender is not listening, which it is not
+        for a moment after each change -- but keeps the level, signals it, and
+        answers with it when the sender listens again. Writing it again would do
+        nothing. So a refused write that `get(path)` finds in place is made."""
+        if not self.up or level == self.level:
             return False
-        put(self.path, level)
+        try:
+            put(self.path, level)
+        except Exception as e:  # noqa: BLE001 — whatever D-Bus raised, the level decides
+            if get(self.path) != level:
+                raise
+            log(f"volume: BlueZ keeps {level} until the sender asks:", e)
         self.level = level
         self._own.append((level, self.clock()))
         return True
@@ -672,9 +707,12 @@ def _run():
         def _on_ifaces_added(self, path, ifaces):
             t = ifaces.get(TRANSPORT_IFACE)
             if t is not None:
-                level = t.get("Volume")
-                self.peer.added(path, t.get("UUID", ""), None if level is None else int(level))
-                self.direction.added(path, t.get("Device", ""), t.get("UUID", ""))
+                level, dev, uuid = t.get("Volume"), t["Device"], t.get("UUID", "")
+                self.peer.added(path, uuid, None if level is None else int(level), dev, self._volume_channel(dev))
+                self.direction.added(path, dev, uuid)
+            control = ifaces.get(CONTROL_IFACE)
+            if control is not None:  # a device whose services were read after its stream came
+                self.peer.channel(path, bool(control.get("Connected")))
 
         def _on_ifaces_removed(self, path, ifaces):
             if TRANSPORT_IFACE in ifaces:
@@ -684,6 +722,17 @@ def _run():
         def _on_transport_props(self, iface, changed, invalidated, path=None):
             if "Volume" in changed:
                 self.peer.changed(path, int(changed["Volume"]))
+
+        def _on_control_props(self, iface, changed, invalidated, path=None):
+            if "Connected" in changed:
+                self.peer.channel(path, bool(changed["Connected"]))
+
+        def _volume_channel(self, dev):
+            """Whether the device's AVRCP is up; None if BlueZ does not say."""
+            try:
+                return bool(self._get("Connected", path=dev, iface=CONTROL_IFACE))
+            except dbus.DBusException:
+                return None
 
         def _find_transport(self):
             """Take a stream that was there before us (this daemon restarted)."""
@@ -717,6 +766,12 @@ def _run():
 
         def _put_volume(self, path, level):
             self._set("Volume", dbus.UInt16(level), path=path, iface=TRANSPORT_IFACE)
+
+        def _read_volume(self, path):
+            try:
+                return int(self._get("Volume", path=path, iface=TRANSPORT_IFACE))
+            except dbus.DBusException:
+                return None
 
         def _on_bluez_owner(self, name, old, new):
             if not new:
@@ -866,10 +921,10 @@ def _run():
             if m == "pair":
                 return self._pair_async(mac, reply)
             if m == "peerVolume":
-                return reply({"connected": self.peer.path is not None, "level": self.peer.level})
+                return reply({"connected": self.peer.up, "level": self.peer.level})
             if m == "setPeerVolume":
                 level = max(0, min(127, int(req.get("level", 0))))
-                return reply({"written": self.peer.write(level, self._put_volume)})
+                return reply({"written": self.peer.write(level, self._put_volume, self._read_volume)})
             return reply({"error": "unknown_method", "message": str(m)})
 
         def _stop_scan_once(self):
@@ -1044,6 +1099,13 @@ def _run():
                 dbus_interface=PROPS_IFACE,
                 signal_name="PropertiesChanged",
                 arg0=TRANSPORT_IFACE,
+                path_keyword="path",
+            )
+            self.bus.add_signal_receiver(
+                self._on_control_props,
+                dbus_interface=PROPS_IFACE,
+                signal_name="PropertiesChanged",
+                arg0=CONTROL_IFACE,
                 path_keyword="path",
             )
             for signal, handler in (

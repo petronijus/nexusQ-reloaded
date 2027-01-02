@@ -35,7 +35,8 @@ Nothing was wrong on the projector, and nothing runs there.
 
 - **The level a sender names on connect is a memory, not a command.** The first
   level of a connection, and any within 3 s of it, is answered with the Q's own.
-  The projector remembered 94 % for a Q standing at 11 %.
+  The projector remembered 94 % for a Q standing at 11 %. (What "connect" is was
+  wrong until r11, see below.)
 - **Nothing is followed unless the running module says
   `avrcp_absolute_volume=0`.** On a PulseAudio that still applies the level,
   opening the input would send 100 % to the sender, and following that would
@@ -88,6 +89,48 @@ Change `default.pa` and restart `pulseaudio.service`.
 services load the modules once, at their own start. Restart `roon.service`,
 `nexusq-uac2-in.service` and `nexusq-roon-idle.service` (user units) after it. An
 update does not need this, it ends in a reboot.
+
+## The 3 s started too early (`nexusq-btagent` r11, 2026-12-31)
+
+On the cottage Q, twice on 2026-12-29 as the projector connected:
+
+    could not tell the sender the volume: ... Socket not connected (-107)
+
+The stream and the volume are two channels. The agent said "connected" with the
+stream; AVRCP, which carries the volume, came later (the profile was up 3 s after the
+stream both times). The Q's one message to the sender went into a closed channel, and
+the 3 s in which a remembered level is not taken were over about when the sender could
+first name one.
+
+What BlueZ 5.88 does here (`profiles/audio/transport.c`, `avrcp.c`):
+
+- **The level of a new stream is BlueZ's guess:** the last one the sender set, or
+  127 after a restart. It was taken for the sender's first word.
+- **A refused write is kept.** The level is stored and signalled first, then found
+  to have no listener. So trying again does nothing: the level is "already there",
+  and BlueZ says yes without sending. A sender that starts to listen is answered
+  with the stored level.
+- **After each change the sender has to register again,** and a write in between is
+  refused with `No such file or directory`. The agent took the signal of such a
+  write for a volume key of the sender.
+
+So the agent now says "connected" when the channel opens
+(`MediaControl1.Connected` on the device; its methods are deprecated, but nothing
+else in BlueZ says it), and a refused write that BlueZ kept counts as made. The
+bridge did not change: its 3 s are right once they start there.
+
+**Checked:** unit tests with the bridge's own `BluetoothVolumeFollow`, ten deliberate
+breaks of the logic that each turn them red, and the whole agent on Alpine edge over
+a real D-Bus against a stand-in for BlueZ with the three rules above. A sender that
+opens its volume channel 5 s after the stream and then names 94 %:
+
+| agent | Q | sender is told |
+|---|---|---|
+| r10 | 9 % → **94 %** | 9 %, before it named its own |
+| r11 | 9 % | 9 %, after it named its own |
+
+**Not yet on a unit.** After installing r11 on the cottage Q: turn the projector on
+and compare the two levels; the journal must have no `could not tell the sender`.
 
 ## Not yet tried
 

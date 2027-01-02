@@ -16,10 +16,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 DAEMON = os.path.join(HERE, "..", "nexusq-btagent")
 
 
-def load_daemon():
-    spec = importlib.util.spec_from_loader(
-        "nexusq_btagent", importlib.machinery.SourceFileLoader("nexusq_btagent", DAEMON)
-    )
+BRIDGE = os.path.join(HERE, "..", "..", "nexusq-control", "nexusq-control")
+
+
+def load_daemon(name="nexusq_btagent", path=DAEMON):
+    spec = importlib.util.spec_from_loader(name, importlib.machinery.SourceFileLoader(name, path))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
@@ -282,10 +283,12 @@ class TestPeerVolume(unittest.TestCase):
     """The sender's level and our own writes come back as the same signal
     (MediaTransport1.Volume); only the first may reach the bridge."""
 
-    PATH = "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF/sep1/fd0"
+    DEV = "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF"
+    PATH = DEV + "/sep1/fd0"
 
     def setUp(self):
         self.mod = load_daemon()
+        self.mod.log = lambda *a: None
         self.events, self.puts, self.t = [], [], 100.0
         self.v = self.mod.PeerVolume(lambda e, lv: self.events.append((e, lv)), clock=lambda: self.t)
 
@@ -294,7 +297,7 @@ class TestPeerVolume(unittest.TestCase):
         self.events.clear()
 
     def write(self, level):
-        return self.v.write(level, lambda path, lv: self.puts.append((path, lv)))
+        return self.v.write(level, lambda path, lv: self.puts.append((path, lv)), lambda path: None)
 
     def test_a_stream_into_the_q_is_reported(self):
         self.v.added(self.PATH, self.mod.A2DP_SINK_UUID.upper(), None)
@@ -350,8 +353,72 @@ class TestPeerVolume(unittest.TestCase):
             raise RuntimeError("bluez said no")
 
         with self.assertRaises(RuntimeError):
-            self.v.write(14, fail)
+            self.v.write(14, fail, lambda path: 119)
         self.assertTrue(self.write(14))
+
+    def test_a_refused_write_that_bluez_kept_is_made(self):
+        self.connect()
+
+        def refuse(path, level):
+            raise RuntimeError("Internal error No such file or directory (-2)")
+
+        self.assertTrue(self.v.write(14, refuse, lambda path: 14))
+        self.v.changed(self.PATH, 14)  # it is signalled all the same
+        self.assertEqual(self.events, [], "our own level must not come back as a key press")
+        self.assertFalse(self.write(14), "BlueZ would do nothing with it")
+
+    def test_two_quick_refused_writes_have_two_echoes(self):
+        self.connect()
+        kept = []
+
+        def refuse(path, level):
+            kept.append(level)
+            raise RuntimeError("Internal error No such file or directory (-2)")
+
+        for level in (14, 20):
+            self.v.write(level, refuse, lambda path: kept[-1])
+        for level in kept:
+            self.v.changed(self.PATH, level)
+        self.assertEqual(self.events, [])
+
+    def test_a_sender_is_connected_once_its_volume_channel_is_open(self):
+        self.v.added(self.PATH, self.mod.A2DP_SINK_UUID, 127, self.DEV, False)
+        self.v.changed(self.PATH, 119)  # BlueZ's guess, not a key
+        self.assertFalse(self.write(14))
+        self.assertEqual((self.events, self.puts, self.v.up), ([], [], False))
+        self.v.channel("/another", True)
+        self.assertEqual(self.events, [])
+        self.v.channel(self.DEV, True)
+        self.assertEqual((self.events, self.v.up), ([("connected", 119)], True))
+
+    def test_a_channel_that_was_open_before_the_stream(self):
+        self.v.channel(self.DEV, True)
+        self.assertEqual(self.events, [])
+        self.v.added(self.PATH, self.mod.A2DP_SINK_UUID, 119, self.DEV, True)
+        self.assertEqual(self.events, [("connected", 119)])
+
+    def test_a_channel_that_closes_and_opens_again_under_the_stream(self):
+        self.v.added(self.PATH, self.mod.A2DP_SINK_UUID, 119, self.DEV, True)
+        self.v.channel(self.DEV, False)
+        self.v.channel(self.DEV, False)
+        self.assertFalse(self.write(14))
+        self.v.channel(self.DEV, True)
+        self.v.removed(self.PATH)
+        self.v.channel(self.DEV, True)
+        self.assertEqual(
+            self.events, [("connected", 119), ("disconnected", None), ("connected", 119), ("disconnected", None)]
+        )
+
+    def test_a_stream_that_never_had_the_channel_leaves_in_silence(self):
+        self.v.added(self.PATH, self.mod.A2DP_SINK_UUID, 127, self.DEV, False)
+        self.v.removed(self.PATH)
+        self.assertEqual(self.events, [])
+
+    def test_the_next_stream_waits_for_its_own_channel(self):
+        self.v.added(self.PATH, self.mod.A2DP_SINK_UUID, 119, self.DEV, True)
+        self.v.added("/other/fd1", self.mod.A2DP_SINK_UUID, 127, "/other", False)
+        self.v.channel(self.DEV, True)
+        self.assertEqual(self.events, [("connected", 119), ("disconnected", None)])
 
     def test_another_transport_does_not_count(self):
         self.connect()
@@ -362,6 +429,157 @@ class TestPeerVolume(unittest.TestCase):
 
     def test_a_missing_bridge_is_not_fatal(self):
         self.assertFalse(self.mod.hook_send({"kind": "bt_volume"}, "/nonexistent/x.sock"))
+
+
+class FakeBluez:
+    """The volume of one A2DP stream as BlueZ 5.88 keeps it (transport.c,
+    avrcp.c): a write is stored and signalled before it is found that nobody
+    listens, one of the level in place does nothing, and a sender that starts to
+    listen is answered with the level there is."""
+
+    def __init__(self, level=127):
+        self.level, self.signals, self.told = level, [], []
+        self.session = self.listening = False
+
+    def _set(self, level):
+        if level != self.level:
+            self.level = level
+            self.signals.append(level)
+
+    def put(self, _path, level):
+        if level == self.level:
+            return
+        self._set(level)
+        if not self.session:
+            raise RuntimeError("Internal error Socket not connected (-107)")
+        if not self.listening:
+            raise RuntimeError("Internal error No such file or directory (-2)")
+        self.told.append(level)
+
+    def get(self, _path):
+        return self.level
+
+    def listen(self):
+        self.listening = True
+        self.told.append(self.level)
+
+    def sender_sets(self, level):
+        self._set(level)
+
+
+class TestConnecting(unittest.TestCase):
+    """The agent and the bridge's BluetoothVolumeFollow together, against a BlueZ
+    whose volume channel opens 3 s after the stream (cottage projector,
+    2026-12-29 19:16:49)."""
+
+    DEV, PATH = TestPeerVolume.DEV, TestPeerVolume.PATH
+
+    def setUp(self):
+        self.mod = load_daemon()
+        self.bridge = load_daemon("nexusq_control", BRIDGE)
+        self.logged = []
+        self.mod.log = self.bridge.log = lambda *a: self.logged.append(a)
+        self.t, self.q, self.bluez = 100.0, 9, FakeBluez()
+        self.peer = self.mod.PeerVolume(self.event, clock=lambda: self.t)
+        self.follow = self.bridge.BluetoothVolumeFollow(
+            ready=lambda: True,
+            percent=lambda: self.q,
+            apply=self.apply,
+            push=self.push,
+            settle_s=3600,  # wait() stands for the timer
+            clock=lambda: self.t,
+        )
+        self.addCleanup(self.follow.disconnected)
+
+    def event(self, event, level):
+        if event == "connected":
+            self.follow.connected(level)
+        elif event == "disconnected":
+            self.follow.disconnected()
+        else:
+            self.follow.sender_level(level)
+
+    def push(self, level):
+        try:
+            self.peer.write(level, self.bluez.put, self.bluez.get)
+        except RuntimeError as e:
+            raise self.bridge.Err("unavailable", str(e)) from e
+
+    def apply(self, percent):
+        self.q = percent
+        self.follow.volume_changed(percent)
+
+    def wait(self, seconds):
+        """Time passes: the settle timer fires and BlueZ's signals arrive."""
+        self.t += seconds
+        for _ in range(4):
+            while self.bluez.signals:
+                self.peer.changed(self.PATH, self.bluez.signals.pop(0))
+            if self.follow._timer is not None:
+                self.follow._timer.cancel()
+                self.follow.settled()
+
+    def stream_then_channel(self, gap):
+        self.peer.added(self.PATH, self.mod.A2DP_SINK_UUID, self.bluez.level, self.DEV, False)
+        self.wait(gap)
+        self.bluez.session = True
+        self.peer.channel(self.DEV, True)
+
+    def test_a_remembered_level_that_comes_late_does_not_move_the_q(self):
+        # Android answers the first registration with the level it remembers.
+        for gap in (0.1, 3, 20):
+            with self.subTest(gap=gap):
+                self.setUp()
+                self.stream_then_channel(gap)
+                self.bluez.listen()
+                self.wait(0.5)
+                self.bluez.sender_sets(119)
+                self.wait(0.5)
+                self.assertEqual((self.q, self.bluez.told[-1]), (9, 11))
+                self.assertEqual(self.logged, [])
+                self.wait(5)
+                self.bluez.sender_sets(13)  # and then its keys count
+                self.wait(0.5)
+                self.assertEqual(self.q, 10)
+
+    def test_a_sender_that_only_listens_is_told_too(self):
+        for listens_first in (True, False):
+            with self.subTest(listens_first=listens_first):
+                self.setUp()
+                self.stream_then_channel(3)
+                if listens_first:
+                    self.bluez.listen()
+                self.wait(0.5)
+                if not listens_first:
+                    self.bluez.listen()
+                self.assertEqual((self.q, self.bluez.told[-1]), (9, 11))
+                self.wait(5)
+                self.bluez.sender_sets(13)  # the first key, not a memory
+                self.wait(0.5)
+                self.assertEqual(self.q, 10)
+
+    def test_the_dome_turned_before_the_channel_opens(self):
+        self.peer.added(self.PATH, self.mod.A2DP_SINK_UUID, 127, self.DEV, False)
+        self.apply(20)
+        self.wait(3)
+        self.assertEqual((self.bluez.level, self.logged), (127, []))
+        self.bluez.session = True
+        self.peer.channel(self.DEV, True)
+        self.bluez.listen()
+        self.wait(0.5)
+        self.assertEqual((self.q, self.bluez.told[-1]), (20, 25))
+
+    def test_a_dome_turned_while_the_sender_does_not_listen_stays_turned(self):
+        self.stream_then_channel(3)
+        self.bluez.listen()
+        self.wait(10)
+        self.bluez.listening = False  # after each change, until it registers again
+        self.apply(20)
+        self.follow._timer.cancel()
+        self.follow.settled()  # refused, kept
+        self.q = 22  # the dome is still being turned as the signal arrives
+        self.wait(0.1)
+        self.assertEqual(self.q, 22)
 
 
 class TestStreamDirection(unittest.TestCase):

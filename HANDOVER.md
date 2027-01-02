@@ -30,13 +30,13 @@ from the cottage it goes through a Tailscale relay at 0.5 MB/s.
 
 - [x] **Both units on v2.5.0 from the published repo** (2026-12-29). The Prague Q's own
       System update on the new image: one Alpine package, 56 s.
-- [ ] **A Bluetooth sender is not told the Q's level as it connects:** on the cottage Q,
-      twice on 2026-12-29 (projector), `could not tell the sender the volume: ... Socket
-      not connected`, 3 s before the link was ready, and nothing tries again. The hold that keeps
-      the Q from taking the sender's remembered level is also 3 s, from the same moment, so a
-      level named later would move the Q. Not seen happening: that evening's 9 % to 17 % was
-      Petr on the remote, so the keys work on v2.5.0 after a reboot. Retry the write when the
-      transport is ready and start the hold there (`BluetoothVolumeFollow`).
+- [x] **A Bluetooth sender is not told the Q's level as it connects** (2026-12-31,
+      `nexusq-btagent` r11, not released). It could also move the Q: with a volume channel
+      that opens late, r10 goes from 9 % to 94 % on a stand-in for BlueZ
+      (`docs/2026-12-26-bluetooth-one-volume.md`, "The 3 s started too early").
+- [ ] **`nexusq-btagent` r11 on a unit:** the Prague Q first (it only has to run there), then
+      the cottage Q with the projector: turn it on, compare the two levels, and look for
+      `could not tell the sender` in the journal (there must be none).
 - [ ] **A resumed update leaves its download cache** (233 MiB on the Prague Q) until
       the next update that installs something: `run()` in nexusq-control returns before
       `_purge_cache()` when nothing is left to install. Next control revision, with a test.

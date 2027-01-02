@@ -6,6 +6,18 @@ All notable changes to Nexus Q Reloaded. Format follows
 
 ## [Unreleased]
 
+### Fixed — a Bluetooth sender cannot move the Q's volume as it connects (`nexusq-btagent` **r11**)
+
+- **A projector or a phone that connects slowly no longer sets the Q to the level
+  it remembers.** The Q answers that level with its own for the first 3 s, but
+  counted them from the audio stream; the channel that carries the volume can open
+  later than that. Played back against a stand-in for BlueZ, a Q at 9 % went to
+  94 %. The 3 s now start when the channel opens, and the sender is told the Q's
+  level then, not before it can hear it
+  (`docs/2026-12-26-bluetooth-one-volume.md`).
+- The dome turned quickly no longer risks being set back by the agent's own
+  message to the sender.
+
 ## [2.5.0] — 2026-12-29 — One volume everywhere, finer where you listen
 
 Device r147, `nexusq-control` r86, `nexusqd` r29, `nexusq-btagent` r10,

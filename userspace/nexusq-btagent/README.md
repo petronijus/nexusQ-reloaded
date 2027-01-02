@@ -147,6 +147,14 @@ BlueZ signals our own write exactly like the sender's volume key, so `PeerVolume
 keeps a write until its signal returns and reports only the sender's
 (`../../docs/2026-12-26-bluetooth-one-volume.md`).
 
+`connected` means that the sender's **volume channel** is open, not only its
+stream (r11): AVRCP can come seconds later, the level BlueZ shows until then is its
+own guess, and the bridge counts its first 3 s from this event. It is read from
+`MediaControl1.Connected` on the device; where BlueZ has no such interface the
+stream counts, as before. A write BlueZ refuses because the sender is not listening
+at that moment is still kept and given to it when it listens again, so it counts as
+made if the level is found in place.
+
 Errors use the LAN protocol's vocabulary directly (`not_found`, `pair_failed`,
 `unavailable`, `unknown_method`), so the bridge passes them straight through.
 
